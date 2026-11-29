@@ -8361,6 +8361,61 @@ def header_password_matches(headers, target_password, target_alt_password=None):
     token = auth_header[len('Bearer '):].strip()
     return token == target_password or bool(target_alt_password and token == target_alt_password)
 
+_OPENLUMARA_BODY_PREFIXES = [
+    "/themes/", "/assets/", "/ext-assets/", "/static/", "/api/", "/messages", "/stream", "/send", "/edit", "/delete", "/cancel", "/upload",
+    "/chats", "/chat/", "/settings/", "/storage/", "/server/", "/manifest.json", "/sw.js", "/icon-192.png", "/icon-512.png",
+    "/themes.js", "/openapi.json", "/logout", "/login",
+]
+
+def rewrite_openlumara_body_text(text, content_type=""):
+    # Prefix absolute-root references so OpenLumara works from /openlumara.
+    for p in _OPENLUMARA_BODY_PREFIXES:
+        text = text.replace(f'"{p}', f'"/openlumara{p}')
+        text = text.replace(f"'{p}", f"'/openlumara{p}")
+        text = text.replace(f"`{p}", f"`/openlumara{p}")
+        text = text.replace(f"url({p}", f"url(/openlumara{p}")
+        text = text.replace(f"url('{p}", f"url('/openlumara{p}")
+        text = text.replace(f'url("{p}', f'url("/openlumara{p}')
+        text = text.replace(f"({p}", f"(/openlumara{p}")
+
+    # Rewrite inline JS redirects that would otherwise drop the proxy prefix.
+    text = re.sub(
+        r"(window\.location\.replace\(\s*')/(?!openlumara(?:/|'))",
+        r"\1/openlumara/",
+        text,
+    )
+    text = re.sub(
+        r'(window\.location\.replace\(\s*")/(?!openlumara(?:/|"))',
+        r'\1/openlumara/',
+        text,
+    )
+
+    # Catch absolute asset URLs and strip incorrect host while adding the proxy prefix.
+    regexForAssets = r"(https?://[^/]*)(/assets/.*?[\"'])"
+    text = re.sub(regexForAssets, r"/openlumara\2", text)
+
+    # Inject base only for actual HTML responses, not JS/CSS containing HTML-like strings.
+    ct = str(content_type or "").lower()
+    is_html = ("text/html" in ct or "application/xhtml+xml" in ct)
+    if is_html and "<base " not in text.lower():
+        text = re.sub(
+            r'(<head[^>]*>)',
+            r'\1\n    <base href="/openlumara/">',
+            text, count=1, flags=re.IGNORECASE
+        )
+    return text
+
+def rewrite_openlumara_body_bytes(body_bytes, content_type=""):
+    try:
+        decoded = body_bytes.decode("utf-8")
+        return rewrite_openlumara_body_text(decoded, content_type=content_type).encode("utf-8")
+    except Exception:
+        try:
+            decoded = body_bytes.decode("latin-1")
+            return rewrite_openlumara_body_text(decoded, content_type=content_type).encode("latin-1")
+        except Exception:
+            return body_bytes
+
 ###########################################################
 ###   A simple reverse proxy used in Kcpp Router mode   ###
 ###########################################################
@@ -8500,58 +8555,10 @@ class KcppProxyHandler(http.server.BaseHTTPRequestHandler):
         )
 
     def _rewrite_OpenLumara_body_text(self, text, content_type=""):
-        # Prefix absolute-root references so OpenLumara works from /openlumara.
-        prefixes = [
-            "/themes/", "/assets/", "/ext-assets/", "/static/", "/api/", "/messages", "/stream", "/send", "/edit", "/delete", "/cancel", "/upload",
-            "/chats", "/chat/", "/settings/", "/storage/", "/server/", "/manifest.json", "/sw.js", "/icon-192.png", "/icon-512.png",
-            "/themes.js", "/openapi.json", "/logout", "/login",
-        ]
-        for p in prefixes:
-            text = text.replace(f'"{p}', f'"/openlumara{p}')
-            text = text.replace(f"'{p}", f"'/openlumara{p}")
-            text = text.replace(f"`{p}", f"`/openlumara{p}")
-            text = text.replace(f"url({p}", f"url(/openlumara{p}")
-            text = text.replace(f"url('{p}", f"url('/openlumara{p}")
-            text = text.replace(f'url("{p}', f'url("/openlumara{p}')
-            text = text.replace(f"({p}", f"(/openlumara{p}")
-
-        # Rewrite inline JS redirects that would otherwise drop the proxy prefix.
-        text = re.sub(
-            r"(window\.location\.replace\(\s*')/(?!openlumara(?:/|'))",
-            r"\1/openlumara/",
-            text,
-        )
-        text = re.sub(
-            r'(window\.location\.replace\(\s*")/(?!openlumara(?:/|"))',
-            r'\1/openlumara/',
-            text,
-        )
-        
-        # We need to replace all references with a regex to catch any URL that has /assets/ in it, regardless of the domain or protocol. Group one needs to be replaced by /openlumara/assets/ with the incorrect host removed (relative paths).
-        regexForAssets = r"(https?://[^/]*)(/assets/.*?[\"'])"
-        text = re.sub(regexForAssets, r"/openlumara\2", text)
-
-        # Inject base only for actual HTML responses, not JS/CSS containing HTML-like strings.
-        ct = str(content_type or "").lower()
-        is_html = ("text/html" in ct or "application/xhtml+xml" in ct)
-        if is_html and "<base " not in text.lower():
-            text = re.sub(
-                r'(<head[^>]*>)',
-                r'\1\n    <base href="/openlumara/">',
-                text, count=1, flags=re.IGNORECASE
-            )
-        return text
+        return rewrite_openlumara_body_text(text, content_type=content_type)
 
     def _rewrite_OpenLumara_body_bytes(self, body_bytes, content_type=""):
-        try:
-            decoded = body_bytes.decode("utf-8")
-            return self._rewrite_OpenLumara_body_text(decoded, content_type=content_type).encode("utf-8")
-        except Exception:
-            try:
-                decoded = body_bytes.decode("latin-1")
-                return self._rewrite_OpenLumara_body_text(decoded, content_type=content_type).encode("latin-1")
-            except Exception:
-                return body_bytes
+        return rewrite_openlumara_body_bytes(body_bytes, content_type=content_type)
 
     def _is_websocket_upgrade_request(self):
         upgrade = (self.headers.get("Upgrade") or "").lower()
@@ -9393,54 +9400,10 @@ class KcppServerRequestHandler(http.server.SimpleHTTPRequestHandler):
         )
 
     def _rewrite_OpenLumara_body_text(self, text, content_type=""):
-        # Prefix absolute-root references so OpenLumara works from /openlumara.
-        prefixes = [
-            "/static/", "/api/", "/messages", "/stream", "/send", "/edit", "/delete", "/cancel", "/upload",
-            "/chats", "/chat/", "/settings/", "/storage/", "/server/", "/manifest.json", "/sw.js", "/icon-192.png", "/icon-512.png",
-            "/themes.js",
-        ]
-        for p in prefixes:
-            text = text.replace(f'"{p}', f'"/openlumara{p}')
-            text = text.replace(f"'{p}", f"'/openlumara{p}")
-            text = text.replace(f"`{p}", f"`/openlumara{p}")
-            text = text.replace(f"url({p}", f"url(/openlumara{p}")
-            text = text.replace(f"url('{p}", f"url('/openlumara{p}")
-            text = text.replace(f'url("{p}', f'url("/openlumara{p}')
-            text = text.replace(f"({p}", f"(/openlumara{p}")
-
-        # Rewrite inline JS redirects that would otherwise drop the proxy prefix.
-        text = re.sub(
-            r"(window\.location\.replace\(\s*')/(?!openlumara(?:/|'))",
-            r"\1/openlumara/",
-            text,
-        )
-        text = re.sub(
-            r'(window\.location\.replace\(\s*")/(?!openlumara(?:/|"))',
-            r'\1/openlumara/',
-            text,
-        )
-
-        # Inject base only for actual HTML responses, not JS/CSS containing HTML-like strings.
-        ct = str(content_type or "").lower()
-        is_html = ("text/html" in ct or "application/xhtml+xml" in ct)
-        if is_html and "<base " not in text.lower():
-            text = re.sub(
-                r'(<head[^>]*>)',
-                r'\1\n    <base href="/openlumara/">',
-                text, count=1, flags=re.IGNORECASE
-            )
-        return text
+        return rewrite_openlumara_body_text(text, content_type=content_type)
 
     def _rewrite_OpenLumara_body_bytes(self, body_bytes, content_type=""):
-        try:
-            decoded = body_bytes.decode("utf-8")
-            return self._rewrite_OpenLumara_body_text(decoded, content_type=content_type).encode("utf-8")
-        except Exception:
-            try:
-                decoded = body_bytes.decode("latin-1")
-                return self._rewrite_OpenLumara_body_text(decoded, content_type=content_type).encode("latin-1")
-            except Exception:
-                return body_bytes
+        return rewrite_openlumara_body_bytes(body_bytes, content_type=content_type)
 
     def proxy_OpenLumara(self, method, body=None):
         if not (args.OpenLumara and self._is_OpenLumara_path(self.path)):
