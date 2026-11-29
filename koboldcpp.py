@@ -8514,6 +8514,18 @@ class KcppProxyHandler(http.server.BaseHTTPRequestHandler):
             text = text.replace(f"url('{p}", f"url('/openlumara{p}")
             text = text.replace(f'url("{p}', f'url("/openlumara{p}')
             text = text.replace(f"({p}", f"(/openlumara{p}")
+
+        # Rewrite inline JS redirects that would otherwise drop the proxy prefix.
+        text = re.sub(
+            r"(window\.location\.replace\(\s*')/(?!openlumara(?:/|'))",
+            r"\1/openlumara/",
+            text,
+        )
+        text = re.sub(
+            r'(window\.location\.replace\(\s*")/(?!openlumara(?:/|"))',
+            r'\1/openlumara/',
+            text,
+        )
         
         # We need to replace all references with a regex to catch any URL that has /assets/ in it, regardless of the domain or protocol. Group one needs to be replaced by /openlumara/assets/ with the incorrect host removed (relative paths).
         regexForAssets = r"(https?://[^/]*)(/assets/.*?[\"'])"
@@ -9395,6 +9407,19 @@ class KcppServerRequestHandler(http.server.SimpleHTTPRequestHandler):
             text = text.replace(f"url('{p}", f"url('/openlumara{p}")
             text = text.replace(f'url("{p}', f'url("/openlumara{p}')
             text = text.replace(f"({p}", f"(/openlumara{p}")
+
+        # Rewrite inline JS redirects that would otherwise drop the proxy prefix.
+        text = re.sub(
+            r"(window\.location\.replace\(\s*')/(?!openlumara(?:/|'))",
+            r"\1/openlumara/",
+            text,
+        )
+        text = re.sub(
+            r'(window\.location\.replace\(\s*")/(?!openlumara(?:/|"))',
+            r'\1/openlumara/',
+            text,
+        )
+
         # Inject base only for actual HTML responses, not JS/CSS containing HTML-like strings.
         ct = str(content_type or "").lower()
         is_html = ("text/html" in ct or "application/xhtml+xml" in ct)
