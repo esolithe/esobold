@@ -9028,9 +9028,101 @@ def run_router_proxy(proxy_port, upstream_port):
 
 
 def getDBPath():
+    global admin_working_db_override_path
+    if admin_working_db_override_path:
+        return admin_working_db_override_path
     if args.admindatadir:
         os.makedirs(os.path.abspath(args.admindatadir), exist_ok=True)
     return os.path.join(args.admindatadir, "kcpp.db")
+
+
+def _warn_adminworkingdatadir(message):
+    print(f"\nWARNING: --adminworkingdatadir ignored: {message}\n")
+
+
+admin_working_db_override_path = None
+admin_working_db_bootstrap_done = False
+admin_working_db_lock = threading.Lock()
+def maybe_bootstrap_admin_working_db():
+    global admin_working_db_override_path, admin_working_db_bootstrap_done
+    if admin_working_db_bootstrap_done:
+        return
+
+    if not getattr(args, "adminworkingdatadir", ""):
+        admin_working_db_bootstrap_done = True
+        return
+
+    with admin_working_db_lock:
+        if admin_working_db_bootstrap_done:
+            return
+
+        data_dir_raw = str(getattr(args, "admindatadir", "") or "").strip()
+        working_dir_raw = str(getattr(args, "adminworkingdatadir", "") or "").strip()
+
+        # Require a usable admin data directory first; this is the template source.
+        if not data_dir_raw:
+            _warn_adminworkingdatadir("--admindatadir was not provided")
+            admin_working_db_bootstrap_done = True
+            return
+
+        template_dir = os.path.abspath(data_dir_raw)
+        try:
+            os.makedirs(template_dir, exist_ok=True)
+        except Exception as e:
+            _warn_adminworkingdatadir(f"could not create/verify --admindatadir '{template_dir}': {e}")
+            admin_working_db_bootstrap_done = True
+            return
+        if not os.path.isdir(template_dir):
+            _warn_adminworkingdatadir(f"--admindatadir '{template_dir}' is not a directory")
+            admin_working_db_bootstrap_done = True
+            return
+
+        if not working_dir_raw:
+            _warn_adminworkingdatadir("an empty working directory path was provided")
+            admin_working_db_bootstrap_done = True
+            return
+
+        working_dir = os.path.abspath(working_dir_raw)
+        try:
+            os.makedirs(working_dir, exist_ok=True)
+        except Exception as e:
+            _warn_adminworkingdatadir(f"could not create --adminworkingdatadir '{working_dir}': {e}")
+            admin_working_db_bootstrap_done = True
+            return
+        if not os.path.isdir(working_dir):
+            _warn_adminworkingdatadir(f"--adminworkingdatadir '{working_dir}' is not a directory")
+            admin_working_db_bootstrap_done = True
+            return
+
+        template_db_path = os.path.join(template_dir, "kcpp.db")
+        working_db_path = os.path.join(working_dir, "kcpp.db")
+
+        # Ensure template DB exists in the admin data directory before cloning.
+        if not os.path.exists(template_db_path):
+            try:
+                import sqlite3
+                with sqlite3.connect(template_db_path):
+                    pass
+            except Exception as e:
+                _warn_adminworkingdatadir(f"could not initialize template DB '{template_db_path}': {e}")
+                admin_working_db_bootstrap_done = True
+                return
+
+        # Only seed the working directory if it is currently empty.
+        if not os.path.exists(working_db_path):
+            try:
+                shutil.copy2(template_db_path, working_db_path)
+                print(f"Admin data DB seeded into working directory: {working_db_path}")
+            except Exception as e:
+                _warn_adminworkingdatadir(f"could not clone DB into working directory '{working_db_path}': {e}")
+                admin_working_db_bootstrap_done = True
+                return
+
+        if os.path.exists(working_db_path):
+            admin_working_db_override_path = working_db_path
+            print(f"Admin data DB using working copy: {working_db_path}")
+
+        admin_working_db_bootstrap_done = True
 
 dataMetadata = {}
 def refreshDataMetadata():
@@ -9052,6 +9144,8 @@ firstRun = True
 # Prepares the DB used to store server side data for first use based on the DB path
 def prepDataDB():
     import sqlite3
+    # Optional one-time working copy bootstrap for admin data DB.
+    maybe_bootstrap_admin_working_db()
     with sqlite3.connect(getDBPath()) as con:
         try:
             global firstRun
@@ -17939,7 +18033,7 @@ def reload_from_new_args(newargs):
         args.istemplate = False
         newargs = convert_invalid_args(newargs)
         protected_args = ["remotetunnel","showgui","port","host","port_param","admin","adminpassword","password","adminunloadtimeout","routermode","admindir","ssl","nocertify","benchmark","prompt","config","baseconfig","downloaddir","rpcmode","rpchost","rpcport","rpcdevice","rpccache","allow_config_onready"]
-        protected_args += ["admintextmodelsdir","admindatadir","admindocsdir","adminallowhf","developerMode","fsmaxsize","fsdir","fsdirect","OpenLumara", "OpenLumara_configfile", "OpenLumara_datadir", "OpenLumara_sandboxfolder", "OpenLumara_apiurl", "OpenLumara_requirelogin"]
+        protected_args += ["admintextmodelsdir","admindatadir","adminworkingdatadir","admindocsdir","adminallowhf","developerMode","fsmaxsize","fsdir","fsdirect","OpenLumara", "OpenLumara_configfile", "OpenLumara_datadir", "OpenLumara_sandboxfolder", "OpenLumara_apiurl", "OpenLumara_requirelogin"]
         for key, value in newargs.items(): #do not overwrite certain values
             if key == "onready" and getattr(args, "allow_config_onready", False):
                 setattr(args, key, value)
@@ -20749,6 +20843,7 @@ if __name__ == '__main__':
     admingroup.add_argument("--adminunloadtimeout", help="Set an idle timeout in seconds after which KoboldCpp will automatically unload the current model.", type=int, default=0)
     admingroup.add_argument("--admintextmodelsdir", metavar=('[directory]'), help="Used with remote control config switching. By passing in this argument, models in the directory will by available for restarting operations.", default="")
     admingroup.add_argument("--admindatadir", metavar=('[directory]'), help="Specify a directory to store user data in. By passing in this argument, users with the admin password will be able to save and load data from the server database.", default="")
+    admingroup.add_argument("--adminworkingdatadir", metavar=('[directory]'), help="Use a working copy of the admin data DB in this directory. If empty, it is seeded once from --admindatadir and then used for all runtime data API changes.", default="")
     admingroup.add_argument("--admindocsdir", metavar=('[directory]'), help="Specify a directory containing text or PDF documents. When set, the directory is accessible read-only at /INTERNAL_READ_ONLY/Documents via filesystem API endpoints.", default="")
     admingroup.add_argument("--adminallowhf", help="Enables downloading of HuggingFace models through the Lite UI.", action='store_true')
     admingroup.add_argument("--routermode", help="Router mode uses a reverse proxy router, allowing you to easily hotswap models and configs within a single request. Requires admin mode.", action='store_true')
