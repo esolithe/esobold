@@ -476,6 +476,10 @@ export const buildLibraryUtilsCommands = (ctx) => {
 					}
 
 					let thumbnail = await generateThumbnail(avatarBlob, [256, 256])
+					let thumbnailHash = undefined
+					if (typeof window?.registerThumbnailDataUrl === "function") {
+						thumbnailHash = await window.registerThumbnailDataUrl(thumbnail)
+					}
 					let pngOut = tavernTool.embedIntoPng(avatarBytes, charInner)
 					let text = ""
 					for (let index = 0; index < Math.ceil(pngOut.length / 32768.0); index++) {
@@ -493,7 +497,12 @@ export const buildLibraryUtilsCommands = (ctx) => {
 					charInner.name = name
 					await indexeddb_save(`character_${savedId}`, JSON.stringify({ id: savedId, name: savedName, data: charInner, image: `${dataUrl}` }))
 					let nextMetadata = metadata.filter(entry => `${entry?.id || ""}` !== `${savedId}`)
-					nextMetadata.push({ id: savedId, name: savedName, thumbnail, type: "Character", favorite: !!matchedExisting?.favorite })
+					if (!!thumbnailHash) {
+						nextMetadata.push({ id: savedId, name: savedName, thumbnailHash, type: "Character", favorite: !!matchedExisting?.favorite })
+					}
+					else {
+						nextMetadata.push({ id: savedId, name: savedName, thumbnail, type: "Character", favorite: !!matchedExisting?.favorite })
+					}
 					nextMetadata.sort((a, b) => {
 						if (!!a?.favorite !== !!b?.favorite) {
 							return !!a?.favorite ? -1 : 1

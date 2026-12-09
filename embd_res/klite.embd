@@ -6849,6 +6849,10 @@ Current version indicated by LITEVER below.
 				bufferToBase64(data).then(async (b64) => {
 					let b64Url = `data:image/png;base64,${b64}`
 					let dataUrl = await generateThumbnail(b64Url, [256, 256])
+					let thumbnailHash = undefined
+					if (typeof window?.registerThumbnailDataUrl === "function") {
+						thumbnailHash = await window.registerThumbnailDataUrl(dataUrl)
+					}
 					let dataToSave = {
 						id: characterId,
 						name: charName,
@@ -6856,7 +6860,12 @@ Current version indicated by LITEVER below.
 						image: b64Url
 					}
 					await indexeddb_save(getCharacterStorageKey(characterId), JSON.stringify(dataToSave))
-					upsertCharacterMetadata({ id: characterId, name: charName, thumbnail: dataUrl, type: "Character" })
+					if (!!thumbnailHash) {
+						upsertCharacterMetadata({ id: characterId, name: charName, thumbnailHash: thumbnailHash, type: "Character" })
+					}
+					else {
+						upsertCharacterMetadata({ id: characterId, name: charName, thumbnail: dataUrl, type: "Character" })
+					}
 					updateCharacterListFromAllDe();
 				}).catch((e) => {
 					releaseName();
@@ -32959,9 +32968,10 @@ Current version indicated by LITEVER below.
 										let handler = () => {
 											let managerData = !!isEncrypted ? decrypt(window.lastUsedSavePassword, saveData) : saveData;
 											managerData = JSON.parse(managerData)
-											let { type, thumbnail } = managerData
+											let { type, thumbnail, thumbnailHash } = managerData
 											delete managerData["type"]
 											delete managerData["thumbnail"]
+											delete managerData["thumbnailHash"]
 											let remoteId = managerData?.id || characterId || getNextAutoincrementName(meta?.name)
 											managerData.id = remoteId
 											managerData.name = normalizeCharacterStorageName(managerData?.name || meta?.name || charName, charName)
@@ -32970,6 +32980,7 @@ Current version indicated by LITEVER below.
 												name: managerData.name,
 												type: meta?.type || type || "Character",
 												thumbnail: meta?.thumbnail || thumbnail,
+												thumbnailHash: meta?.thumbnailHash || thumbnailHash,
 												favorite: !!meta?.favorite,
 											})
 											return indexeddb_save(getCharacterStorageKey(remoteId), JSON.stringify(managerData))
@@ -33021,20 +33032,44 @@ Current version indicated by LITEVER below.
 	function getImageUrlFromCharacter(characterNameOrId)
 	{
 		let charData = findCharacterMetaById(characterNameOrId) || findCharacterMetaByName(characterNameOrId)
-		if (charData !== undefined && charData?.thumbnail !== undefined)
+		let styleIdKey = `${charData?.id || charData?.name || ""}`.replaceAll(/[^\w]/g, "_")
+		let id = `style_image_${styleIdKey}`;
+		let varName = `--img_character_${styleIdKey}`
+		let thumbnailData = charData?.thumbnail
+		if ((thumbnailData === undefined || thumbnailData === null || `${thumbnailData}`.trim() === "") && !!charData?.thumbnailHash && typeof window?.getCachedThumbnailForMeta === "function") {
+			thumbnailData = window.getCachedThumbnailForMeta(charData)
+			if ((thumbnailData === undefined || thumbnailData === null || `${thumbnailData}`.trim() === "") && typeof window?.loadThumbnailForMeta === "function") {
+				window.loadThumbnailForMeta(charData).then((loadedThumbnail) => {
+					if (loadedThumbnail === undefined || loadedThumbnail === null || `${loadedThumbnail}`.trim() === "") {
+						return
+					}
+					let styleElem = document.getElementById(id)
+					if (!styleElem)
+					{
+						styleElem = document.createElement("style");
+						styleElem.id = id
+						document.body.appendChild(styleElem)
+					}
+					styleElem.innerHTML = `:root{
+						${varName}:url(${loadedThumbnail})
+					}`
+				}).catch(() => {
+					// best-effort hydration for hash-backed thumbnails
+				})
+			}
+		}
+		if (charData !== undefined && thumbnailData !== undefined && `${thumbnailData}`.trim() !== "")
 		{
-			let styleIdKey = `${charData?.id || charData?.name || ""}`.replaceAll(/[^\w]/g, "_")
-			let id = `style_image_${styleIdKey}`;
-			let varName = `--img_character_${styleIdKey}`
-			if (!document.getElementById(id))
+			let styleElem = document.getElementById(id)
+			if (!styleElem)
 			{
-				let styleElem = document.createElement("style");
+				styleElem = document.createElement("style");
 				styleElem.id = id
-				styleElem.innerHTML = `:root{
-					${varName}:url(${charData?.thumbnail})
-				}`
 				document.body.appendChild(styleElem)
 			}
+			styleElem.innerHTML = `:root{
+				${varName}:url(${thumbnailData})
+			}`
 			return `var(${varName})`
 		}
 		return undefined

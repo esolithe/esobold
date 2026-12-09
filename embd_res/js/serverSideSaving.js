@@ -128,7 +128,7 @@ reloadSaveMetadata = async () => {
             if (!!types) {
                 serverSavesType.innerHTML = ""
                 for (typeName in types) {
-                    if (typeName !== "Manager") {
+                    if (typeName !== "Manager" && typeName !== "ThumbnailBlock") {
                         let newOption = new Option(typeName, typeName)
                         serverSavesType.appendChild(newOption)
                     }
@@ -478,7 +478,7 @@ display_scenarios = () => {
             }*/
             getServerSaves().then(saves => {
                 for (save in saves) {
-                    if (!!saves[save].name && saves[save]?.typeName !== "Manager") {
+                    if (!!saves[save].name && saves[save]?.typeName !== "Manager" && saves[save]?.typeName !== "ThumbnailBlock") {
                         let name = saves[save].name, isPublic = saves[save].isPublic, isEncrypted = saves[save].isEncrypted
                         let displayText = `${name} ${!!isPublic ? "(Public)" : "(Private)"} ${!!isEncrypted ? "🔒" : ""}`
                         let typeName = saves[save].typeName

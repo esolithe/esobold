@@ -188,6 +188,542 @@ let doesObjectHaveKeys = (data) => {
     return typeof data === "object" && Object.keys(data).length > 0
 }
 
+const LIBRARY_MANAGER_SCHEMA_VERSION = 2
+const LIBRARY_THUMBNAIL_SCHEMA_VERSION = 1
+const LIBRARY_THUMBNAIL_BLOCK_MAX_BYTES = 5 * 1024 * 1024
+const LIBRARY_THUMBNAIL_MANIFEST_INDEXDB_KEY = "thumbnailStoreManifest"
+const LIBRARY_THUMBNAIL_MANIFEST_REMOTE_FILENAME = "allThumbnailMetadata"
+const LIBRARY_THUMBNAIL_BLOCK_INDEXDB_PREFIX = "thumbnailStoreBlock_"
+const LIBRARY_THUMBNAIL_BLOCK_REMOTE_PREFIX = "thumbnailStoreBlock_"
+const LIBRARY_THUMBNAIL_BLOCK_TYPE_NAME = "ThumbnailBlock"
+const LIBRARY_REMOTE_SYNC_STATE_INDEXDB_KEY = "libraryRemoteSyncState"
+const LIBRARY_PAGINATION_CHUNK_SIZE = 100
+const LIBRARY_PAGINATION_SCROLL_THRESHOLD = 0.8
+
+let thumbnailStoreManifestCache = undefined
+let thumbnailDataByHashCache = {}
+let pendingThumbnailStoreMigration = undefined
+
+let parseJsonSafe = (rawData, fallbackData) => {
+    if (rawData === undefined || rawData === null || rawData === "") {
+        return fallbackData
+    }
+    if (typeof rawData === "object") {
+        return rawData
+    }
+    try {
+        return JSON.parse(rawData)
+    }
+    catch (_e) {
+        return fallbackData
+    }
+}
+
+let isEmptyDataApiPayload = (payload) => {
+    if (payload === undefined || payload === null || payload === "" || payload === "{}") {
+        return true
+    }
+    if (typeof payload === "object") {
+        return Object.keys(payload).length === 0
+    }
+    return false
+}
+
+let getSerializedObjectSize = (obj) => {
+    try {
+        return new TextEncoder().encode(JSON.stringify(obj)).length
+    }
+    catch (_e) {
+        return JSON.stringify(obj).length
+    }
+}
+
+let getThumbnailBlockIndexDBKey = (blockId) => {
+    return `${LIBRARY_THUMBNAIL_BLOCK_INDEXDB_PREFIX}${blockId}`
+}
+
+let getThumbnailBlockRemoteFilename = (blockId) => {
+    return `${LIBRARY_THUMBNAIL_BLOCK_REMOTE_PREFIX}${blockId}`
+}
+
+let createDefaultThumbnailManifest = () => {
+    return {
+        schemaVersion: LIBRARY_THUMBNAIL_SCHEMA_VERSION,
+        maxBlockBytes: LIBRARY_THUMBNAIL_BLOCK_MAX_BYTES,
+        blockOrder: [],
+        hashToBlock: {},
+        blockByteSize: {},
+        pendingBlockIds: []
+    }
+}
+
+let normalizeThumbnailManifest = (manifestLike = undefined) => {
+    let normalized = Object.assign(createDefaultThumbnailManifest(), manifestLike || {})
+    normalized.blockOrder = Array.isArray(normalized.blockOrder) ? normalized.blockOrder.map(x => `${x || ""}`.trim()).filter(x => x.length > 0) : []
+    normalized.hashToBlock = (typeof normalized.hashToBlock === "object" && normalized.hashToBlock !== null) ? normalized.hashToBlock : {}
+    normalized.blockByteSize = (typeof normalized.blockByteSize === "object" && normalized.blockByteSize !== null) ? normalized.blockByteSize : {}
+    normalized.pendingBlockIds = Array.isArray(normalized.pendingBlockIds) ? normalized.pendingBlockIds.map(x => `${x || ""}`.trim()).filter(x => x.length > 0) : []
+    normalized.maxBlockBytes = Number(normalized.maxBlockBytes) > 0 ? Number(normalized.maxBlockBytes) : LIBRARY_THUMBNAIL_BLOCK_MAX_BYTES
+    return normalized
+}
+
+let getThumbnailManifestForTransport = (manifestLike = undefined) => {
+    let manifest = normalizeThumbnailManifest(manifestLike)
+    return {
+        schemaVersion: manifest.schemaVersion,
+        maxBlockBytes: manifest.maxBlockBytes,
+        blockOrder: [...manifest.blockOrder],
+        hashToBlock: Object.assign({}, manifest.hashToBlock),
+        blockByteSize: Object.assign({}, manifest.blockByteSize)
+    }
+}
+
+let loadThumbnailManifestFromIndexDB = async () => {
+    if (thumbnailStoreManifestCache !== undefined) {
+        return thumbnailStoreManifestCache
+    }
+    let manifestRaw = await indexeddb_load(LIBRARY_THUMBNAIL_MANIFEST_INDEXDB_KEY, "")
+    thumbnailStoreManifestCache = normalizeThumbnailManifest(parseJsonSafe(manifestRaw, {}))
+    return thumbnailStoreManifestCache
+}
+
+let saveThumbnailManifestToIndexDB = async (manifestLike) => {
+    let normalized = normalizeThumbnailManifest(manifestLike)
+    thumbnailStoreManifestCache = normalized
+    await indexeddb_save(LIBRARY_THUMBNAIL_MANIFEST_INDEXDB_KEY, JSON.stringify(normalized))
+    return normalized
+}
+
+let loadThumbnailBlockFromIndexDB = async (blockId) => {
+    let blockRaw = await indexeddb_load(getThumbnailBlockIndexDBKey(blockId), "")
+    let block = parseJsonSafe(blockRaw, {})
+    if (!block || typeof block !== "object") {
+        return { schemaVersion: LIBRARY_THUMBNAIL_SCHEMA_VERSION, entries: {} }
+    }
+    if (typeof block.entries !== "object" || block.entries === null) {
+        block.entries = {}
+    }
+    return block
+}
+
+let saveThumbnailBlockToIndexDB = async (blockId, blockPayload) => {
+    await indexeddb_save(getThumbnailBlockIndexDBKey(blockId), JSON.stringify(blockPayload))
+}
+
+let computeThumbnailHash = async (thumbnailDataUrl) => {
+    let value = `${thumbnailDataUrl || ""}`
+    if (value.trim() === "") {
+        return undefined
+    }
+    try {
+        if (!!window?.crypto?.subtle) {
+            let bytes = new TextEncoder().encode(value)
+            let digest = await window.crypto.subtle.digest("SHA-256", bytes)
+            return Array.from(new Uint8Array(digest)).map(b => b.toString(16).padStart(2, "0")).join("")
+        }
+    }
+    catch (_e) {
+    }
+    try {
+        return `legacy_${btoa(value).replaceAll("=", "").replaceAll("+", "-").replaceAll("/", "_").substring(0, 80)}`
+    }
+    catch (_e) {
+        return `legacy_${value.length}_${Date.now()}`
+    }
+}
+
+let buildThumbnailBlockPayload = (entriesByHash) => {
+    return {
+        schemaVersion: LIBRARY_THUMBNAIL_SCHEMA_VERSION,
+        entries: entriesByHash
+    }
+}
+
+let appendThumbnailEntriesToManifest = async (manifestLike, thumbnailEntries = []) => {
+    let manifest = normalizeThumbnailManifest(manifestLike)
+    let entries = (thumbnailEntries || []).filter(entry => {
+        let hash = `${entry?.hash || ""}`.trim()
+        let data = `${entry?.data || ""}`
+        return hash.length > 0 && data.length > 0 && manifest.hashToBlock[hash] === undefined
+    })
+    if (entries.length === 0) {
+        return false
+    }
+
+    let createdBlockCount = 0
+    let currentEntries = {}
+
+    let flushCurrentEntries = async () => {
+        if (Object.keys(currentEntries).length === 0) {
+            return
+        }
+        let blockId = `${Date.now()}_${manifest.blockOrder.length}_${createdBlockCount++}`
+        let payload = buildThumbnailBlockPayload(currentEntries)
+        await saveThumbnailBlockToIndexDB(blockId, payload)
+        manifest.blockOrder.push(blockId)
+        if (!manifest.pendingBlockIds.includes(blockId)) {
+            manifest.pendingBlockIds.push(blockId)
+        }
+        manifest.blockByteSize[blockId] = getSerializedObjectSize(payload)
+        Object.keys(currentEntries).forEach(hash => {
+            manifest.hashToBlock[hash] = blockId
+            thumbnailDataByHashCache[hash] = currentEntries[hash]
+        })
+        currentEntries = {}
+    }
+
+    for (let i = 0; i < entries.length; i++) {
+        let { hash, data } = entries[i]
+        let tryEntries = Object.assign({}, currentEntries, { [hash]: data })
+        let payloadSize = getSerializedObjectSize(buildThumbnailBlockPayload(tryEntries))
+        if (Object.keys(currentEntries).length > 0 && payloadSize > manifest.maxBlockBytes) {
+            await flushCurrentEntries()
+            tryEntries = { [hash]: data }
+        }
+        currentEntries = tryEntries
+    }
+
+    await flushCurrentEntries()
+    await saveThumbnailManifestToIndexDB(manifest)
+    return true
+}
+
+let registerThumbnailDataUrl = async (thumbnailDataUrl) => {
+    let normalizedValue = `${thumbnailDataUrl || ""}`.trim()
+    if (normalizedValue === "") {
+        return undefined
+    }
+    let manifest = await loadThumbnailManifestFromIndexDB()
+    let hash = await computeThumbnailHash(normalizedValue)
+    if (!hash) {
+        return undefined
+    }
+    thumbnailDataByHashCache[hash] = normalizedValue
+    if (manifest.hashToBlock[hash] === undefined) {
+        await appendThumbnailEntriesToManifest(manifest, [{ hash, data: normalizedValue }])
+    }
+    return hash
+}
+
+let ensureLibraryThumbnailStores = async () => {
+    if (!!pendingThumbnailStoreMigration) {
+        return pendingThumbnailStoreMigration
+    }
+
+    pendingThumbnailStoreMigration = (async () => {
+        let manifest = await loadThumbnailManifestFromIndexDB()
+        let metadataChanged = false
+        let newEntries = []
+        let newlySeenHashes = new Set()
+
+        for (let i = 0; i < (allCharacterNames || []).length; i++) {
+            let meta = allCharacterNames[i]
+            if (!meta || typeof meta !== "object") {
+                continue
+            }
+            let thumbnailData = typeof meta.thumbnail === "string" ? meta.thumbnail.trim() : ""
+            if (thumbnailData !== "") {
+                let hash = await computeThumbnailHash(thumbnailData)
+                if (!!hash) {
+                    thumbnailDataByHashCache[hash] = thumbnailData
+                    if (`${meta?.thumbnailHash || ""}`.trim() !== hash) {
+                        meta.thumbnailHash = hash
+                        metadataChanged = true
+                    }
+                    if (manifest.hashToBlock[hash] === undefined && !newlySeenHashes.has(hash)) {
+                        newEntries.push({ hash, data: thumbnailData })
+                        newlySeenHashes.add(hash)
+                    }
+                }
+                delete meta.thumbnail
+                metadataChanged = true
+            }
+            else if (`${meta?.thumbnailHash || ""}`.trim() === "" && meta?.thumbnailHash !== undefined) {
+                delete meta.thumbnailHash
+                metadataChanged = true
+            }
+        }
+
+        if (newEntries.length > 0) {
+            await appendThumbnailEntriesToManifest(manifest, newEntries)
+            manifest = await loadThumbnailManifestFromIndexDB()
+        }
+
+        if (metadataChanged) {
+            await Promise.resolve(updateCharacterListFromAll())
+        }
+        return {
+            metadataChanged,
+            newThumbnailCount: newEntries.length,
+            manifest
+        }
+    })().catch((e) => {
+        console.error("Could not migrate thumbnail stores", e)
+        return {
+            metadataChanged: false,
+            newThumbnailCount: 0,
+            manifest: thumbnailStoreManifestCache || createDefaultThumbnailManifest()
+        }
+    }).finally(() => {
+        pendingThumbnailStoreMigration = undefined
+    })
+
+    return pendingThumbnailStoreMigration
+}
+
+window.registerThumbnailDataUrl = registerThumbnailDataUrl
+window.ensureLibraryThumbnailStores = ensureLibraryThumbnailStores
+
+let getCachedThumbnailForMeta = (meta) => {
+    if (typeof meta?.thumbnail === "string" && meta.thumbnail.trim() !== "") {
+        return meta.thumbnail
+    }
+    let hash = `${meta?.thumbnailHash || ""}`.trim()
+    if (hash === "") {
+        return undefined
+    }
+    return thumbnailDataByHashCache[hash]
+}
+
+let loadThumbnailForMeta = async (meta) => {
+    let cached = getCachedThumbnailForMeta(meta)
+    if (!!cached) {
+        return cached
+    }
+    let hash = `${meta?.thumbnailHash || ""}`.trim()
+    if (hash === "") {
+        return undefined
+    }
+    let manifest = await loadThumbnailManifestFromIndexDB()
+    let blockId = manifest.hashToBlock[hash]
+    if (!blockId) {
+        return undefined
+    }
+    let block = await loadThumbnailBlockFromIndexDB(blockId)
+    if (!!block?.entries && typeof block.entries[hash] === "string" && block.entries[hash].trim() !== "") {
+        thumbnailDataByHashCache[hash] = block.entries[hash]
+        return block.entries[hash]
+    }
+    return undefined
+}
+
+window.getCachedThumbnailForMeta = getCachedThumbnailForMeta
+window.loadThumbnailForMeta = loadThumbnailForMeta
+
+let getMetaThumbnailUrl = (meta) => {
+    let thumbnailData = getCachedThumbnailForMeta(meta)
+    if (!!thumbnailData) {
+        return `url(${thumbnailData})`
+    }
+    return undefined
+}
+
+let hydrateTileThumbnail = async (tileElem, meta) => {
+    if (!tileElem || !meta) {
+        return
+    }
+    let thumbnailData = await loadThumbnailForMeta(meta)
+    if (!!thumbnailData && !!tileElem?.isConnected) {
+        tileElem.style.backgroundImage = `url(${thumbnailData})`
+    }
+}
+
+let buildCompactMetadataEntries = (entries) => {
+    return (entries || []).map(meta => {
+        let compact = Object.assign({}, meta)
+        delete compact.thumbnail
+        let hash = `${compact?.thumbnailHash || ""}`.trim()
+        if (hash === "") {
+            delete compact.thumbnailHash
+        }
+        return compact
+    })
+}
+
+let buildManagerMetadataPayload = async () => {
+    await ensureLibraryThumbnailStores()
+    return {
+        schemaVersion: LIBRARY_MANAGER_SCHEMA_VERSION,
+        entries: buildCompactMetadataEntries(allCharacterNames || []),
+        thumbnailManifest: {
+            filename: LIBRARY_THUMBNAIL_MANIFEST_REMOTE_FILENAME,
+            blockPrefix: LIBRARY_THUMBNAIL_BLOCK_REMOTE_PREFIX,
+            blockType: LIBRARY_THUMBNAIL_BLOCK_TYPE_NAME,
+            schemaVersion: LIBRARY_THUMBNAIL_SCHEMA_VERSION
+        }
+    }
+}
+
+let normalizeRemoteSyncState = (stateLike = undefined) => {
+    let normalized = Object.assign({
+        version: 1,
+        encryptionMarker: "plain",
+        metadataHash: "",
+        itemHashes: {}
+    }, stateLike || {})
+    if (typeof normalized.itemHashes !== "object" || normalized.itemHashes === null) {
+        normalized.itemHashes = {}
+    }
+    normalized.encryptionMarker = `${normalized.encryptionMarker || "plain"}`
+    normalized.metadataHash = `${normalized.metadataHash || ""}`
+    return normalized
+}
+
+let loadRemoteSyncState = async () => {
+    let raw = await indexeddb_load(LIBRARY_REMOTE_SYNC_STATE_INDEXDB_KEY, "")
+    return normalizeRemoteSyncState(parseJsonSafe(raw, {}))
+}
+
+let saveRemoteSyncState = async (stateLike) => {
+    let normalized = normalizeRemoteSyncState(stateLike)
+    await indexeddb_save(LIBRARY_REMOTE_SYNC_STATE_INDEXDB_KEY, JSON.stringify(normalized))
+    return normalized
+}
+
+let deleteRemoteFileByFilename = async (remoteEndpoint, filename) => {
+    return fetch(`${remoteEndpoint}/api/data/delete`, {
+        method: "POST",
+        headers: getAuthHeaders(),
+        body: JSON.stringify({ filename })
+    }).then(resp => resp.json()).catch((_e) => {
+        return undefined
+    })
+}
+
+let putRemoteDataFile = async (remoteEndpoint, bodyData) => {
+    let message = await fetch(`${remoteEndpoint}/api/data/put`, {
+        method: "POST",
+        body: JSON.stringify(bodyData),
+        headers: getAuthHeaders()
+    }).then(resp => resp.json())
+    if (!!message?.success === false) {
+        throw new Error(message?.error || "Cannot save remote data")
+    }
+    return message
+}
+
+let syncThumbnailStoresToServer = async (password, isEncrypted) => {
+    if (!is_using_kcpp_with_server_saving()) {
+        return
+    }
+
+    let manifest = await loadThumbnailManifestFromIndexDB()
+    let pendingBlockIds = [...new Set(manifest.pendingBlockIds || [])]
+    let remoteEndpoint = await getRemoteDataEndpoint()
+    let uploadedBlockIds = []
+
+    for (let i = 0; i < pendingBlockIds.length; i++) {
+        let blockId = pendingBlockIds[i]
+        let blockData = await indexeddb_load(getThumbnailBlockIndexDBKey(blockId), "")
+        if (blockData === undefined || blockData === "" || blockData === "{}") {
+            continue
+        }
+
+        let encodedBlockData = blockData
+        if (isEncrypted) {
+            encodedBlockData = encrypt(password, encodedBlockData)
+        }
+
+        let filename = getThumbnailBlockRemoteFilename(blockId)
+        await deleteRemoteFileByFilename(remoteEndpoint, filename)
+        try {
+            await putRemoteDataFile(remoteEndpoint, {
+                filename,
+                data: encodedBlockData,
+                type: LIBRARY_THUMBNAIL_BLOCK_TYPE_NAME,
+                isEncrypted: isEncrypted ? "1" : "0",
+                group: null,
+                thumbnail: null
+            })
+        }
+        catch (_e) {
+            await putRemoteDataFile(remoteEndpoint, {
+                filename,
+                data: encodedBlockData,
+                type: "Manager",
+                isEncrypted: isEncrypted ? "1" : "0",
+                group: null,
+                thumbnail: null
+            })
+        }
+        uploadedBlockIds.push(blockId)
+    }
+
+    let manifestPayload = JSON.stringify(getThumbnailManifestForTransport(manifest))
+    if (isEncrypted) {
+        manifestPayload = encrypt(password, manifestPayload)
+    }
+
+    await deleteRemoteFileByFilename(remoteEndpoint, LIBRARY_THUMBNAIL_MANIFEST_REMOTE_FILENAME)
+    await putRemoteDataFile(remoteEndpoint, {
+        filename: LIBRARY_THUMBNAIL_MANIFEST_REMOTE_FILENAME,
+        data: manifestPayload,
+        type: "Manager",
+        isEncrypted: isEncrypted ? "1" : "0",
+        group: null,
+        thumbnail: null
+    })
+
+    if (uploadedBlockIds.length > 0) {
+        manifest.pendingBlockIds = manifest.pendingBlockIds.filter(id => !uploadedBlockIds.includes(id))
+        await saveThumbnailManifestToIndexDB(manifest)
+    }
+}
+
+let hydrateThumbnailStoresFromServer = async (password, isEncrypted) => {
+    if (!is_using_kcpp_with_server_saving()) {
+        return
+    }
+    let remoteEndpoint = await getRemoteDataEndpoint()
+    let manifestData = await fetch(`${remoteEndpoint}/api/data/get`, {
+        method: "POST",
+        headers: getAuthHeaders(),
+        body: JSON.stringify({ filename: LIBRARY_THUMBNAIL_MANIFEST_REMOTE_FILENAME })
+    }).then(resp => resp.json()).catch((_e) => {
+        return undefined
+    })
+
+    if (isEmptyDataApiPayload(manifestData)) {
+        return
+    }
+
+    try {
+        let parsedManifestData = isEncrypted ? decrypt(password, manifestData) : manifestData
+        let remoteManifest = normalizeThumbnailManifest(parseJsonSafe(parsedManifestData, {}))
+        remoteManifest.pendingBlockIds = []
+
+        for (let i = 0; i < remoteManifest.blockOrder.length; i++) {
+            let blockId = remoteManifest.blockOrder[i]
+            let localBlockData = await indexeddb_load(getThumbnailBlockIndexDBKey(blockId), "")
+            if (localBlockData !== undefined && localBlockData !== "" && localBlockData !== "{}") {
+                continue
+            }
+
+            let remoteBlockData = await fetch(`${remoteEndpoint}/api/data/get`, {
+                method: "POST",
+                headers: getAuthHeaders(),
+                body: JSON.stringify({ filename: getThumbnailBlockRemoteFilename(blockId) })
+            }).then(resp => resp.json()).catch((_e) => {
+                return undefined
+            })
+
+            if (isEmptyDataApiPayload(remoteBlockData)) {
+                continue
+            }
+
+            let decodedBlockData = isEncrypted ? decrypt(password, remoteBlockData) : remoteBlockData
+            let parsedBlockData = parseJsonSafe(decodedBlockData, {})
+            if (!!parsedBlockData?.entries && typeof parsedBlockData.entries === "object") {
+                await saveThumbnailBlockToIndexDB(blockId, parsedBlockData)
+            }
+        }
+        await saveThumbnailManifestToIndexDB(remoteManifest)
+    }
+    catch (e) {
+        console.error("Could not hydrate thumbnail stores from server", e)
+    }
+}
+
 let putAllCharacterManagerData = () => {
     popupUtils.reset()
 
@@ -198,21 +734,59 @@ let putAllCharacterManagerData = () => {
             promptForSavePassword(async (passwordData) => {
                 let { password, isEncrypted } = passwordData
                 await updateMetadata()
+                await ensureLibraryThumbnailStores()
 
-                let allTasks = await Promise.all([...allCharacterNames.map(async c => {
+                let managerMetadataPayload = await buildManagerMetadataPayload()
+                let compactMetadataById = new Map((managerMetadataPayload?.entries || []).map(meta => [`${meta?.id || meta?.name || ""}`, meta]))
+                let remoteEndpoint = await getRemoteDataEndpoint();
+                let remoteSyncState = await loadRemoteSyncState()
+                let encryptionMarker = isEncrypted ? `enc_${await computeThumbnailHash(password || "")}` : "plain"
+                let shouldForceResync = remoteSyncState.encryptionMarker !== encryptionMarker
+                if (shouldForceResync) {
+                    remoteSyncState.itemHashes = {}
+                    remoteSyncState.metadataHash = ""
+                }
+
+                let activeIds = new Set((managerMetadataPayload?.entries || []).map(meta => `${meta?.id || meta?.name || ""}`))
+                Object.keys(remoteSyncState.itemHashes || {}).forEach(itemId => {
+                    if (!activeIds.has(itemId)) {
+                        delete remoteSyncState.itemHashes[itemId]
+                    }
+                })
+
+                let remoteManagerSaves = await getServerSaves({ typeName: "Manager" })
+                if (typeof remoteManagerSaves !== "object" || remoteManagerSaves === null) {
+                    remoteManagerSaves = {}
+                }
+                let remoteManagerNames = new Set(Object.keys(remoteManagerSaves || {}))
+
+                try {
+                    await Promise.all([...allCharacterNames.map(async c => {
                     try {
-                        let { id, name, type, thumbnail } = c, data = await getCharacterData(id || name, true);
+                        let { id, name, type } = c, data = await getCharacterData(id || name, true);
                         if (doesObjectHaveKeys(data))
                         {
                             waitingToast.setText(`Sending data ${name}`)
                             waitingToast.show()
                             let generatedId = id || data?.id || getRemoteManagerFilenameForName(name)
+                            let compactMeta = compactMetadataById.get(`${generatedId || name || ""}`) || compactMetadataById.get(`${name || ""}`) || {}
                             data.id = generatedId
                             data.name = name
                             data.type = type
-                            data.thumbnail = thumbnail
+                            delete data.thumbnail
+                            if (`${compactMeta?.thumbnailHash || ""}`.trim() !== "") {
+                                data.thumbnailHash = compactMeta.thumbnailHash
+                            }
+                            else {
+                                delete data.thumbnailHash
+                            }
                             data.favorite = !!c?.favorite
                             data = JSON.stringify(data)
+                            let plainDataHash = await computeThumbnailHash(data)
+                            let shouldUploadData = shouldForceResync || remoteSyncState.itemHashes[`${generatedId}`] !== plainDataHash || !remoteManagerNames.has(`${generatedId}`)
+                            if (!shouldUploadData) {
+                                return true
+                            }
                             let skipDueToError = false
                             if (isEncrypted) {
                                 try
@@ -228,10 +802,8 @@ let putAllCharacterManagerData = () => {
 
                             if (!skipDueToError) {
                                 // Clear old data
-                                let remoteEndpoint = await getRemoteDataEndpoint();
                                 await removeFileFromServer(remoteEndpoint, name)
 
-                                debugger
                                 // Save to server
                                 let bodyData = {
                                     filename: generatedId,
@@ -241,19 +813,12 @@ let putAllCharacterManagerData = () => {
                                     type: "Manager",
                                     thumbnail: null
                                 }
-                                await fetch(`${remoteEndpoint}/api/data/put`, {
-                                    method: "POST",
-                                    body: JSON.stringify(bodyData),
-                                    headers: getAuthHeaders()
-                                })
-                                    .then(resp => resp.json())
-                                    .catch(e => {
-                                        handleError(e)
-                                    })
+                                await putRemoteDataFile(remoteEndpoint, bodyData)
+                                remoteSyncState.itemHashes[`${generatedId}`] = plainDataHash
+                                remoteManagerNames.add(`${generatedId}`)
                             }
                         }                    
 
-                        console.log(c, data)
                         return true
                     }
                     catch (e) {
@@ -262,49 +827,67 @@ let putAllCharacterManagerData = () => {
                     // decrypt("test", (await Promise.all(putAllCharacterManagerData()))[0].data)
                     // JSON.parse(decrypt("test", (await Promise.all(putAllCharacterManagerData()))[0].data))
                 }), (async () => {
-                    // Push metadata
-                    let name = "allCharacterMetadata", data = allCharacterNames;
-                    waitingToast.setText(`Sending data ${name}`)
-                    waitingToast.show()
-                    data = JSON.stringify(data)
-                    let skipDueToError = false
-                    if (isEncrypted) {
-                        try
-                        {
-                            data = encrypt(password, data)
+                    try {
+                        // Push metadata
+                        let name = "allCharacterMetadata", data = managerMetadataPayload;
+                        waitingToast.setText(`Sending data ${name}`)
+                        waitingToast.show()
+                        data = JSON.stringify(data)
+                        let metadataHash = await computeThumbnailHash(data)
+                        let shouldUploadMetadata = shouldForceResync || remoteSyncState.metadataHash !== metadataHash || !remoteManagerNames.has(name)
+                        if (!shouldUploadMetadata) {
+                            return
                         }
-                        catch (e)
-                        {
-                            handleError(`Error encrypting ${name}: ${e}`)
-                            skipDueToError = true
+                        let skipDueToError = false
+                        if (isEncrypted) {
+                            try
+                            {
+                                data = encrypt(password, data)
+                            }
+                            catch (e)
+                            {
+                                handleError(`Error encrypting ${name}: ${e}`)
+                                skipDueToError = true
+                            }
+                        }
+
+                        if (!skipDueToError) {
+                            let bodyData = {
+                                filename: name,
+                                data: data,
+                                isEncrypted: isEncrypted ? "1" : "0",
+                                group: null,
+                                type: "Manager",
+                                thumbnail: null
+                            }
+                            // Clear old data
+                            await removeFileFromServer(remoteEndpoint, name)
+
+                            // Save to server
+                            await putRemoteDataFile(remoteEndpoint, bodyData)
+                            remoteSyncState.metadataHash = metadataHash
+                            remoteManagerNames.add(name)
                         }
                     }
-
-                    if (!skipDueToError) {
-                        let bodyData = {
-                            filename: name,
-                            data: data,
-                            isEncrypted: isEncrypted ? "1" : "0",
-                            group: null,
-                            type: "Manager",
-                            thumbnail: null
-                        }
-                        // Clear old data
-                        let remoteEndpoint = await getRemoteDataEndpoint();
-                        await removeFileFromServer(remoteEndpoint, name)
-
-                        // Save to server
-                        await fetch(`${remoteEndpoint}/api/data/put`, {
-                            method: "POST",
-                            body: JSON.stringify(bodyData),
-                            headers: getAuthHeaders()
-                        })
-                            .then(resp => resp.json())
-                            .catch(e => {
-                                handleError(e)
-                            })
+                    catch (e) {
+                        handleError(`Error sending data allCharacterMetadata: ${e}`)
                     }
                 })()])
+                }
+                catch (e) {
+                    handleError(`Error sending manager data: ${e}`)
+                }
+
+                try {
+                    await syncThumbnailStoresToServer(password, isEncrypted)
+                }
+                catch (e) {
+                    handleError(`Error syncing thumbnail stores: ${e}`)
+                }
+
+                remoteSyncState.encryptionMarker = encryptionMarker
+                await saveRemoteSyncState(remoteSyncState)
+
                 waitingToast.hide()
             });
         })
@@ -344,7 +927,7 @@ window.promptForSavePassword = promptForSavePassword
 let loadAllCharacterManagerData = () => {
     popupUtils.reset();
     return new Promise(resolve => {
-        validateRemoteDataEndpoint().then(() => {
+        validateRemoteDataEndpoint().then(async () => {
             if (is_using_kcpp_with_server_saving()) {
                 promptForAdminPassword(() => {
                     promptForSavePassword(async (passwordData) => {
@@ -365,7 +948,7 @@ let loadAllCharacterManagerData = () => {
                             })
 
                         let managerStoredData = []
-                        if (!!saveData) {
+                        if (!!saveData && !isEmptyDataApiPayload(saveData)) {
                             try
                             {
                                 let managerData = isEncrypted ? decrypt(password, saveData) : saveData;
@@ -373,11 +956,17 @@ let loadAllCharacterManagerData = () => {
                                 if (Array.isArray(managerData)) {
                                     managerStoredData = managerData
                                 }
+                                else if (Array.isArray(managerData?.entries)) {
+                                    managerStoredData = managerData.entries
+                                }
                             }
                             catch (e) {
                                 console.error(e)
                             }
                         }
+
+                        await hydrateThumbnailStoresFromServer(password, isEncrypted)
+
                         allCharacterNames.push(...managerStoredData)
                         allCharacterNames = allCharacterNames.map(meta => {
                             if (meta?.id === undefined) {
@@ -388,6 +977,7 @@ let loadAllCharacterManagerData = () => {
                                 return meta
                             }
                         });
+                        await ensureLibraryThumbnailStores()
                         updateCharacterListFromAll()
                         waitingToast.hide()
                         resolve()
@@ -395,6 +985,7 @@ let loadAllCharacterManagerData = () => {
                 })
             }
             else {
+                await ensureLibraryThumbnailStores()
                 updateCharacterListFromAll()
                 waitingToast.hide()
                 resolve()
@@ -710,7 +1301,7 @@ let getScenariosAndLegacyServerSaves = async () => {
 
         let saves = await getServerSaves()
         for (save in saves) {
-            if (!!saves[save].name && saves[save]?.typeName !== "Manager") {
+            if (!!saves[save].name && saves[save]?.typeName !== "Manager" && saves[save]?.typeName !== "ThumbnailBlock") {
                 let name = saves[save].name, isPublic = saves[save].isPublic, isEncrypted = saves[save].isEncrypted
                 let displayText = `${name} ${!!isPublic ? "(Public)" : "(Private)"} ${!!isEncrypted ? "🔒" : ""}`
                 let typeName = saves[save].typeName
@@ -1222,11 +1813,16 @@ let showQuickStartPopup = () => {
 
         selected.forEach(name => {
             let meta = getCharacterMetaByName(name)
-            let image = !!meta?.thumbnail ? `url(${meta.thumbnail})` : undefined
+            let image = getMetaThumbnailUrl(meta)
             let tile = createSelectionTile(name, image, () => {
                 toggleQuickStartSelectionForRole(role, name)
                 showQuickStartPopup()
             })
+            if (!image && !!meta?.thumbnailHash) {
+                hydrateTileThumbnail(tile, meta).catch(e => {
+                    console.error(e)
+                })
+            }
             tile.title = `${name} (click to deselect)`
             tilesWrap.appendChild(tile)
         })
@@ -1359,6 +1955,8 @@ let showCharacterList = async (event = undefined, serverLoad = false, isReturn =
         await cleanupAllCharacterList()
         await loadAllCharacterManagerData()
     }
+
+    await ensureLibraryThumbnailStores()
 
     if (!!quickStartSelectionContext) {
         window.quickStartLibrarySelectionContext = quickStartSelectionContext
@@ -1502,17 +2100,22 @@ let showCharacterList = async (event = undefined, serverLoad = false, isReturn =
     }
 
     let searchData = (searchTerm) => {
+        let normalizedSearchTerm = `${searchTerm || ""}`.trim().toLowerCase()
+        if (normalizedSearchTerm !== "") {
+            loadAllSectionPages(getVisiblePaginatedTypes())
+        }
+
         let allTiles = [...document.querySelectorAll("#popupContainer .tile")]
         let hidableSections = [...document.querySelectorAll("#popupContainer div.autoGrid:not(.library_toolbar_row)")]
             .filter(elem => elem.dataset.hidden !== "true")
         try {
-            let results = allTiles.filter(elem => !elem.title || elem.title.toLowerCase().indexOf(searchTerm) !== -1)
-            if (results.length > 0) {
+            let results = allTiles.filter(elem => !elem.title || elem.title.toLowerCase().indexOf(normalizedSearchTerm) !== -1)
+            if (results.length > 0 || normalizedSearchTerm === "") {
                 hidableSections.forEach(elem => elem.style.display = "grid")
 
                 allTiles.forEach(elem => {
                     if (!elem.classList.contains("searchExclude")) {
-                        elem.style.display = "none"
+                        elem.style.display = normalizedSearchTerm === "" ? "unset" : "none"
                     }
                 })
                 results.forEach(elem => {
@@ -1520,7 +2123,9 @@ let showCharacterList = async (event = undefined, serverLoad = false, isReturn =
                         elem.style.display = "unset"
                     }
                 })
-                hidableSections.filter(elem => [...elem.querySelectorAll(".tile")].filter(child => child.checkVisibility()).length == 1).forEach(elem => elem.style.display = "none")
+                if (normalizedSearchTerm !== "") {
+                    hidableSections.filter(elem => [...elem.querySelectorAll(".tile")].filter(child => child.checkVisibility()).length == 1).forEach(elem => elem.style.display = "none")
+                }
             }
             else {
                 hidableSections.forEach(elem => elem.style.display = "grid")
@@ -1578,6 +2183,72 @@ let showCharacterList = async (event = undefined, serverLoad = false, isReturn =
 
     // Track which sections have already had their tiles built
     let loadedSections = new Set()
+    let buildSectionContent = undefined
+
+    const PAGINATED_LIBRARY_TYPES = ["Character", "World Info", "Save", "Document", "Autosave"]
+    let sectionPaginationState = {}
+
+    let getSectionTotalCount = (type) => {
+        return (allCharacterNames || []).filter(meta => getTypeFromAllCharacterData(meta) === type).length
+    }
+
+    let initializeSectionPaginationState = (type) => {
+        sectionPaginationState[type] = {
+            loadedCount: 0,
+            totalCount: getSectionTotalCount(type)
+        }
+        return sectionPaginationState[type]
+    }
+
+    let loadNextSectionPage = (type) => {
+        let state = sectionPaginationState[type]
+        if (!state || typeof buildSectionContent !== "function") {
+            return
+        }
+        if (state.loadedCount >= state.totalCount) {
+            return
+        }
+        let renderedCount = buildSectionContent(type, state.loadedCount, LIBRARY_PAGINATION_CHUNK_SIZE, true)
+        if (renderedCount <= 0) {
+            state.loadedCount = state.totalCount
+            return
+        }
+        state.loadedCount = Math.min(state.totalCount, state.loadedCount + renderedCount)
+    }
+
+    let loadAllSectionPages = (types = []) => {
+        for (let i = 0; i < types.length; i++) {
+            let type = types[i]
+            let state = sectionPaginationState[type]
+            while (!!state && state.loadedCount < state.totalCount) {
+                loadNextSectionPage(type)
+            }
+        }
+    }
+
+    let getVisiblePaginatedTypes = () => {
+        return PAGINATED_LIBRARY_TYPES.filter(type => {
+            let container = getContainerForType(type, TYPE_TOOLTIPS[type])
+            return container?.dataset?.hidden === "false"
+        })
+    }
+
+    let maybeLoadNextSectionPages = () => {
+        if ((searchInput?.value || "").trim() !== "") {
+            return
+        }
+        let contentElem = popupUtils?.contentElem
+        if (!contentElem || contentElem.scrollHeight <= 0) {
+            return
+        }
+        let scrollRatio = (contentElem.scrollTop + contentElem.clientHeight) / contentElem.scrollHeight
+        if (scrollRatio < LIBRARY_PAGINATION_SCROLL_THRESHOLD) {
+            return
+        }
+        getVisiblePaginatedTypes().forEach(type => {
+            loadNextSectionPage(type)
+        })
+    }
 
     // Helper: add plus tile(s) to a container (Autosave gets none)
     const NO_PLUS_TYPES = new Set(["Autosave"])
@@ -1648,13 +2319,31 @@ let showCharacterList = async (event = undefined, serverLoad = false, isReturn =
     }
 
     // Build tiles for a standard allCharacterNames type (Character / World Info / Save / Document / Autosave)
-    let buildSectionContent = (type) => {
+    buildSectionContent = (type, startIndex = 0, maxCount = Number.MAX_SAFE_INTEGER, appendMode = false) => {
         let container = getContainerForType(type, TYPE_TOOLTIPS[type])
-        addPlusTilesToContainer(container, type)
+        if (!appendMode) {
+            addPlusTilesToContainer(container, type)
+        }
+        let matchedIndex = 0
+        let renderedCount = 0
         for (let i = 0; i < allCharacterNames.length; i++) {
-            let { name, thumbnail } = allCharacterNames[i], itemType = getTypeFromAllCharacterData(allCharacterNames[i]);
+            let metadata = allCharacterNames[i], { name } = metadata, itemType = getTypeFromAllCharacterData(metadata);
             if (itemType !== type) continue
-            let charIcon = createIcon(name, !!thumbnail ? `url(${thumbnail})` : undefined)
+            if (matchedIndex < startIndex) {
+                matchedIndex += 1
+                continue
+            }
+            if (renderedCount >= maxCount) {
+                break
+            }
+            matchedIndex += 1
+            let image = getMetaThumbnailUrl(metadata)
+            let charIcon = createIcon(name, image)
+            if (!image && !!metadata?.thumbnailHash) {
+                hydrateTileThumbnail(charIcon, metadata).catch(e => {
+                    console.error(e)
+                })
+            }
             charIcon.dataset.quickStartItemType = itemType
             charIcon.dataset.quickStartItemName = name
             applyQuickStartTileStyle(charIcon, itemType, name)
@@ -1924,12 +2613,15 @@ let showCharacterList = async (event = undefined, serverLoad = false, isReturn =
                 }
             }
             container.appendChild(charIcon)
+            renderedCount += 1
         }
+        return renderedCount
     }
 
     // Builder: Autosave section (local tiles + optional server autosaves)
     let buildAutosaveTiles = async () => {
-        buildSectionContent("Autosave")
+        let autosaveState = initializeSectionPaginationState("Autosave")
+        autosaveState.loadedCount = buildSectionContent("Autosave", 0, LIBRARY_PAGINATION_CHUNK_SIZE, false)
         if (is_using_kcpp_with_server_saving()) {
             try {
                 let autoSaves = await getServerSaves({ typeName: "Autosave" })
@@ -1954,8 +2646,14 @@ let showCharacterList = async (event = undefined, serverLoad = false, isReturn =
         let scenarios = await getScenariosAndLegacyServerSaves()
         let scenariosContainer = getContainerForType("Scenarios", TYPE_TOOLTIPS["Scenarios"])
         let addCustomScenarioTile = (charMeta) => {
-            let { name, thumbnail } = charMeta
-            let icon = createIcon(name, !!thumbnail ? `url(${thumbnail})` : undefined)
+            let { name } = charMeta
+            let image = getMetaThumbnailUrl(charMeta)
+            let icon = createIcon(name, image)
+            if (!image && !!charMeta?.thumbnailHash) {
+                hydrateTileThumbnail(icon, charMeta).catch(e => {
+                    console.error(e)
+                })
+            }
             icon.onclick = async () => {
                 popupUtils.reset()
                 let contents = document.createElement("span")
@@ -2072,10 +2770,22 @@ let showCharacterList = async (event = undefined, serverLoad = false, isReturn =
         loadedSections.add(label)
         if (label === "Autosaves")       { await buildAutosaveTiles() }
         else if (label === "Scenarios")  { await buildScenariosTiles() }
-        else if (label === "Characters") { buildSectionContent("Character") }
-        else if (label === "World Info") { buildSectionContent("World Info") }
-        else if (label === "Saves")      { buildSectionContent("Save") }
-        else if (label === "Documents")  { buildSectionContent("Document") }
+        else if (label === "Characters") {
+            let state = initializeSectionPaginationState("Character")
+            state.loadedCount = buildSectionContent("Character", 0, LIBRARY_PAGINATION_CHUNK_SIZE, false)
+        }
+        else if (label === "World Info") {
+            let state = initializeSectionPaginationState("World Info")
+            state.loadedCount = buildSectionContent("World Info", 0, LIBRARY_PAGINATION_CHUNK_SIZE, false)
+        }
+        else if (label === "Saves") {
+            let state = initializeSectionPaginationState("Save")
+            state.loadedCount = buildSectionContent("Save", 0, LIBRARY_PAGINATION_CHUNK_SIZE, false)
+        }
+        else if (label === "Documents") {
+            let state = initializeSectionPaginationState("Document")
+            state.loadedCount = buildSectionContent("Document", 0, LIBRARY_PAGINATION_CHUNK_SIZE, false)
+        }
     }
     // Build the Bulk container (tiles instead of buttons)
     let bulkContainer = document.createElement("div")
@@ -2109,6 +2819,10 @@ let showCharacterList = async (event = undefined, serverLoad = false, isReturn =
             libraryChangesOccurred = true
             waitingToast.setText(`Deleting all local data`)
             waitingToast.show()
+            let thumbnailManifest = await loadThumbnailManifestFromIndexDB()
+            await Promise.all((thumbnailManifest.blockOrder || []).map(blockId => indexeddb_save(getThumbnailBlockIndexDBKey(blockId))))
+            thumbnailDataByHashCache = {}
+            await saveThumbnailManifestToIndexDB(createDefaultThumbnailManifest())
             await Promise.all(allCharacterNames.map(elem => indexeddb_save(`character_${elem.id || normalizeLibraryStorageName(elem.name)}`)))
             allCharacterNames = []
             await updateCharacterListFromAll()
@@ -2270,6 +2984,8 @@ let showCharacterList = async (event = undefined, serverLoad = false, isReturn =
             searchInput.value = ""
             searchData("")
         }
+
+        maybeLoadNextSectionPages()
     }
 
     typeSelect.addEventListener("change", () => {
@@ -2309,6 +3025,10 @@ let showCharacterList = async (event = undefined, serverLoad = false, isReturn =
 
     // Apply initial view (from localStorage if available, otherwise first option)
     updateView(initialSection)
+
+    popupUtils.contentElem.addEventListener("scroll", () => {
+        maybeLoadNextSectionPages()
+    }, false)
 
     // Attach drop zone to the entire popup content area (active for all views except Bulk / Server options)
     let dropZoneActive = () => typeSelect.value !== "Bulk" && typeSelect.value !== "Server options"
@@ -2586,9 +3306,11 @@ function showCharacterCreator() {
             const toSave = { id: resolvedId, name: resolvedName, data: charInner, image: String(dataUrl) };
             await indexeddb_save(`character_${resolvedId}`, JSON.stringify(toSave));
 
+            let thumbnailHash = await registerThumbnailDataUrl(thumbUrl)
+
             // Update list
             allCharacterNames = (allCharacterNames || []).filter(c => `${c?.id || ""}` !== `${resolvedId}`);
-            allCharacterNames.push({ id: resolvedId, name: resolvedName, thumbnail: thumbUrl, type: 'Character', favorite: !!existingMeta?.favorite });
+            allCharacterNames.push({ id: resolvedId, name: resolvedName, thumbnailHash, type: 'Character', favorite: !!existingMeta?.favorite });
             await updateCharacterListFromAll();
 
             waitingToast.hide();
