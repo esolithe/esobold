@@ -246,6 +246,50 @@ let getThumbnailBlockRemoteFilename = (blockId) => {
     return `${LIBRARY_THUMBNAIL_BLOCK_REMOTE_PREFIX}${blockId}`
 }
 
+let getThumbnailBlockIdFromPrefixedName = (nameLike, prefix) => {
+    let value = `${nameLike || ""}`
+    let resolvedPrefix = `${prefix || ""}`
+    let prefixIndex = value.indexOf(resolvedPrefix)
+    if (prefixIndex === -1) {
+        return undefined
+    }
+    let blockId = value.substring(prefixIndex + resolvedPrefix.length).trim()
+    return blockId === "" ? undefined : blockId
+}
+
+let normalizeThumbnailBlockPayload = (blockLike = undefined) => {
+    let block = parseJsonSafe(blockLike, blockLike)
+    if (!block || typeof block !== "object") {
+        return undefined
+    }
+    if (typeof block.entries !== "object" || block.entries === null || Array.isArray(block.entries)) {
+        return undefined
+    }
+    let normalizedEntries = {}
+    Object.keys(block.entries).forEach(hash => {
+        let normalizedHash = `${hash || ""}`.trim()
+        let data = block.entries[hash]
+        if (normalizedHash !== "" && typeof data === "string" && data.trim() !== "") {
+            normalizedEntries[normalizedHash] = data
+        }
+    })
+    return {
+        schemaVersion: Number(block.schemaVersion) > 0 ? Number(block.schemaVersion) : LIBRARY_THUMBNAIL_SCHEMA_VERSION,
+        entries: normalizedEntries
+    }
+}
+
+let getLiveThumbnailHashSet = () => {
+    let hashes = new Set()
+    for (let i = 0; i < (allCharacterNames || []).length; i++) {
+        let hash = `${allCharacterNames[i]?.thumbnailHash || ""}`.trim()
+        if (hash !== "") {
+            hashes.add(hash)
+        }
+    }
+    return hashes
+}
+
 let createDefaultThumbnailManifest = () => {
     return {
         schemaVersion: LIBRARY_THUMBNAIL_SCHEMA_VERSION,
@@ -308,6 +352,97 @@ let loadThumbnailBlockFromIndexDB = async (blockId) => {
 
 let saveThumbnailBlockToIndexDB = async (blockId, blockPayload) => {
     await indexeddb_save(getThumbnailBlockIndexDBKey(blockId), JSON.stringify(blockPayload))
+}
+
+let listLocalThumbnailBlockIds = async () => {
+    let blockIds = new Set((await loadThumbnailManifestFromIndexDB()).blockOrder || [])
+
+    try {
+        for (let i = 0; i < localStorage.length; i++) {
+            let keyName = localStorage.key(i)
+            let blockId = getThumbnailBlockIdFromPrefixedName(keyName, LIBRARY_THUMBNAIL_BLOCK_INDEXDB_PREFIX)
+            if (!!blockId) {
+                blockIds.add(blockId)
+            }
+        }
+    }
+    catch (e) {
+        console.error("Could not inspect localStorage for thumbnail blocks", e)
+    }
+
+    if (typeof open_browser_backup_db === "function") {
+        try {
+            let db = await open_browser_backup_db()
+            let storeName = db?.objectStoreNames?.length > 0 ? db.objectStoreNames[0] : undefined
+            if (!!storeName) {
+                let indexedDbKeys = await new Promise(resolve => {
+                    try {
+                        let transaction = db.transaction(storeName, "readonly")
+                        let request = transaction.objectStore(storeName).getAllKeys()
+                        request.onsuccess = () => resolve(request.result || [])
+                        request.onerror = () => resolve([])
+                        transaction.onerror = () => resolve([])
+                        transaction.onabort = () => resolve([])
+                    }
+                    catch (_e) {
+                        resolve([])
+                    }
+                })
+                for (let i = 0; i < indexedDbKeys.length; i++) {
+                    let blockId = getThumbnailBlockIdFromPrefixedName(indexedDbKeys[i], LIBRARY_THUMBNAIL_BLOCK_INDEXDB_PREFIX)
+                    if (!!blockId) {
+                        blockIds.add(blockId)
+                    }
+                }
+            }
+            if (typeof db?.close === "function") {
+                db.close()
+            }
+        }
+        catch (e) {
+            console.error("Could not inspect IndexedDB for thumbnail blocks", e)
+        }
+    }
+
+    return [...blockIds].map(x => `${x || ""}`.trim()).filter(x => x.length > 0)
+}
+
+let getRemoteThumbnailBlockSavesByFilename = async () => {
+    let savesByFilename = {}
+    let mergeSaves = (saveMap) => {
+        if (!saveMap || typeof saveMap !== "object") {
+            return
+        }
+        Object.keys(saveMap).forEach(filename => {
+            if (`${filename || ""}`.startsWith(LIBRARY_THUMBNAIL_BLOCK_REMOTE_PREFIX)) {
+                savesByFilename[filename] = saveMap[filename]
+            }
+        })
+    }
+    mergeSaves(await getServerSaves({ typeName: LIBRARY_THUMBNAIL_BLOCK_TYPE_NAME }).catch((_e) => ({})))
+    mergeSaves(await getServerSaves({ typeName: "Manager" }).catch((_e) => ({})))
+    return savesByFilename
+}
+
+let fetchRemoteDataByFilename = async (remoteEndpoint, filename) => {
+    return fetch(`${remoteEndpoint}/api/data/get`, {
+        method: "POST",
+        headers: getAuthHeaders(),
+        body: JSON.stringify({ filename })
+    }).then(resp => resp.json()).catch((_e) => {
+        return undefined
+    })
+}
+
+let parseRemoteThumbnailBlockPayload = (payloadData, password, isPayloadEncrypted) => {
+    if (isEmptyDataApiPayload(payloadData)) {
+        return undefined
+    }
+    let decoded = payloadData
+    if (isPayloadEncrypted) {
+        decoded = decrypt(password, payloadData)
+    }
+    return normalizeThumbnailBlockPayload(parseJsonSafe(decoded, {}))
 }
 
 let computeThumbnailHash = async (thumbnailDataUrl) => {
@@ -723,6 +858,188 @@ let hydrateThumbnailStoresFromServer = async (password, isEncrypted) => {
         console.error("Could not hydrate thumbnail stores from server", e)
     }
 }
+
+let rebuildThumbnailStoresFromEntries = async (entriesByHash, maxBlockBytes) => {
+    let normalizedMaxBlockBytes = Number(maxBlockBytes) > 0 ? Number(maxBlockBytes) : LIBRARY_THUMBNAIL_BLOCK_MAX_BYTES
+    thumbnailDataByHashCache = {}
+    let baseManifest = createDefaultThumbnailManifest()
+    baseManifest.maxBlockBytes = normalizedMaxBlockBytes
+    await saveThumbnailManifestToIndexDB(baseManifest)
+    let entryList = Object.keys(entriesByHash || {}).sort().map(hash => ({ hash, data: entriesByHash[hash] }))
+    if (entryList.length > 0) {
+        await appendThumbnailEntriesToManifest(baseManifest, entryList)
+    }
+    return loadThumbnailManifestFromIndexDB()
+}
+
+let pruneThumbnailStoresDeep = async ({ password = "", isEncrypted = false, includeRemote = false } = {}) => {
+    await ensureLibraryThumbnailStores()
+
+    let currentManifest = await loadThumbnailManifestFromIndexDB()
+    let maxBlockBytes = Number(currentManifest.maxBlockBytes) > 0 ? Number(currentManifest.maxBlockBytes) : LIBRARY_THUMBNAIL_BLOCK_MAX_BYTES
+    let liveHashSet = getLiveThumbnailHashSet()
+    let localBlockIds = await listLocalThumbnailBlockIds()
+    let localBlockIdSet = new Set(localBlockIds)
+    let remoteBlockSavesByFilename = {}
+    let remoteEndpoint = undefined
+
+    if (includeRemote) {
+        remoteEndpoint = await getRemoteDataEndpoint()
+        remoteBlockSavesByFilename = await getRemoteThumbnailBlockSavesByFilename()
+    }
+
+    let candidateBlockIds = new Set((currentManifest.blockOrder || []).map(x => `${x || ""}`.trim()).filter(x => x.length > 0))
+    localBlockIds.forEach(blockId => candidateBlockIds.add(blockId))
+    Object.keys(remoteBlockSavesByFilename).forEach(filename => {
+        let blockId = getThumbnailBlockIdFromPrefixedName(filename, LIBRARY_THUMBNAIL_BLOCK_REMOTE_PREFIX)
+        if (!!blockId) {
+            candidateBlockIds.add(blockId)
+        }
+    })
+
+    let keptEntriesByHash = {}
+    let stats = {
+        candidateBlocks: candidateBlockIds.size,
+        validBlocks: 0,
+        localBlocksScanned: 0,
+        remoteBlocksScanned: 0,
+        malformedBlocks: 0,
+        prunedHashes: 0,
+        keptHashes: 0,
+        conflictingHashes: 0,
+        localBlocksDeleted: 0,
+        remoteBlocksDeleted: 0,
+        liveHashes: liveHashSet.size
+    }
+
+    let sortedCandidateBlockIds = [...candidateBlockIds].sort()
+    for (let i = 0; i < sortedCandidateBlockIds.length; i++) {
+        let blockId = sortedCandidateBlockIds[i]
+        let blockPayload = normalizeThumbnailBlockPayload(await indexeddb_load(getThumbnailBlockIndexDBKey(blockId), ""))
+        if (!!blockPayload) {
+            stats.localBlocksScanned += 1
+        }
+
+        if (!blockPayload && includeRemote) {
+            let filename = getThumbnailBlockRemoteFilename(blockId)
+            let remoteSave = remoteBlockSavesByFilename[filename]
+            if (!!remoteSave) {
+                let remotePayload = await fetchRemoteDataByFilename(remoteEndpoint, filename)
+                if (!isEmptyDataApiPayload(remotePayload)) {
+                    let isRemotePayloadEncrypted = `${remoteSave?.isEncrypted || "0"}` === "1"
+                    try {
+                        blockPayload = parseRemoteThumbnailBlockPayload(remotePayload, password, isRemotePayloadEncrypted)
+                    }
+                    catch (e) {
+                        throw new Error(`Could not decrypt thumbnail block ${filename}. Confirm the save password and retry. (${e})`)
+                    }
+                    if (!!blockPayload) {
+                        stats.remoteBlocksScanned += 1
+                    }
+                }
+            }
+        }
+
+        if (!blockPayload) {
+            if ((includeRemote && !!remoteBlockSavesByFilename[getThumbnailBlockRemoteFilename(blockId)]) || localBlockIdSet.has(blockId)) {
+                stats.malformedBlocks += 1
+            }
+            continue
+        }
+
+        stats.validBlocks += 1
+        let entryHashes = Object.keys(blockPayload.entries || {})
+        for (let j = 0; j < entryHashes.length; j++) {
+            let hash = `${entryHashes[j] || ""}`.trim()
+            let data = blockPayload.entries[hash]
+            if (hash === "" || typeof data !== "string" || data.trim() === "") {
+                stats.prunedHashes += 1
+                continue
+            }
+            if (!liveHashSet.has(hash)) {
+                stats.prunedHashes += 1
+                continue
+            }
+            if (keptEntriesByHash[hash] === undefined) {
+                keptEntriesByHash[hash] = data
+                stats.keptHashes += 1
+                continue
+            }
+            if (keptEntriesByHash[hash] !== data) {
+                stats.conflictingHashes += 1
+            }
+        }
+    }
+
+    let localBlockIdsToEvaluate = new Set([...(currentManifest.blockOrder || []), ...localBlockIds])
+    let remoteFilenamesToEvaluate = new Set(Object.keys(remoteBlockSavesByFilename))
+
+    let rebuiltManifest = await rebuildThumbnailStoresFromEntries(keptEntriesByHash, maxBlockBytes)
+    let rebuiltBlockIds = new Set((rebuiltManifest.blockOrder || []).map(x => `${x || ""}`.trim()).filter(x => x.length > 0))
+
+    let localBlockIdsToCheck = [...localBlockIdsToEvaluate]
+    for (let i = 0; i < localBlockIdsToCheck.length; i++) {
+        let blockId = localBlockIdsToCheck[i]
+        if (blockId !== "" && !rebuiltBlockIds.has(blockId)) {
+            await indexeddb_save(getThumbnailBlockIndexDBKey(blockId))
+            stats.localBlocksDeleted += 1
+        }
+    }
+
+    if (includeRemote) {
+        await syncThumbnailStoresToServer(password, isEncrypted)
+        let rebuiltFilenames = new Set((rebuiltManifest.blockOrder || []).map(blockId => getThumbnailBlockRemoteFilename(blockId)))
+        let remoteFilenamesToCheck = [...remoteFilenamesToEvaluate]
+        for (let i = 0; i < remoteFilenamesToCheck.length; i++) {
+            let filename = remoteFilenamesToCheck[i]
+            if (!rebuiltFilenames.has(filename)) {
+                await deleteRemoteFileByFilename(remoteEndpoint, filename)
+                stats.remoteBlocksDeleted += 1
+            }
+        }
+    }
+
+    stats.rebuiltBlocks = (rebuiltManifest.blockOrder || []).length
+    return stats
+}
+
+let pruneLibraryThumbnailStores = () => {
+    popupUtils.reset()
+    msgboxYesNo("Pruning thumbnails can be slow on large libraries. Continue?", "Prune thumbnails", async () => {
+        waitingToast.setText("Pruning thumbnail stores")
+        waitingToast.show()
+        try {
+            await ensureLibraryThumbnailStores()
+
+            let includeRemote = is_using_kcpp_with_server_saving()
+            let savePassword = ""
+            let saveIsEncrypted = false
+
+            if (includeRemote) {
+                await new Promise(resolve => promptForAdminPassword(resolve))
+                await updateMetadata()
+                window.lastUsedSavePassword = undefined
+                let savePasswordData = await new Promise(resolve => promptForSavePassword(resolve))
+                savePassword = `${savePasswordData?.password || ""}`
+                saveIsEncrypted = !!savePasswordData?.isEncrypted
+            }
+
+            let stats = await pruneThumbnailStoresDeep({
+                password: savePassword,
+                isEncrypted: saveIsEncrypted,
+                includeRemote
+            })
+            waitingToast.hide()
+            msgbox(`Prune complete.\n\nLive hashes: ${stats.liveHashes}\nCandidate blocks: ${stats.candidateBlocks}\nValid blocks scanned: ${stats.validBlocks}\nKept hashes: ${stats.keptHashes}\nPruned hashes: ${stats.prunedHashes}\nConflicting hashes: ${stats.conflictingHashes}\nLocal blocks deleted: ${stats.localBlocksDeleted}\nRemote blocks deleted: ${stats.remoteBlocksDeleted}\nMalformed blocks: ${stats.malformedBlocks}\nRebuilt blocks: ${stats.rebuiltBlocks}`, "Prune thumbnails")
+        }
+        catch (e) {
+            waitingToast.hide()
+            handleError(`Could not prune thumbnail stores: ${e}`)
+        }
+    })
+}
+
+window.pruneLibraryThumbnailStores = pruneLibraryThumbnailStores
 
 let putAllCharacterManagerData = () => {
     popupUtils.reset()
@@ -2099,49 +2416,37 @@ let showCharacterList = async (event = undefined, serverLoad = false, isReturn =
         return plusIcon
     }
 
-    let searchData = (searchTerm) => {
-        let normalizedSearchTerm = `${searchTerm || ""}`.trim().toLowerCase()
-        if (normalizedSearchTerm !== "") {
-            loadAllSectionPages(getVisiblePaginatedTypes())
-        }
+    let normalizeLibrarySearchTerm = (searchTerm) => {
+        return `${searchTerm || ""}`.trim().toLowerCase()
+    }
 
-        let allTiles = [...document.querySelectorAll("#popupContainer .tile")]
-        let hidableSections = [...document.querySelectorAll("#popupContainer div.autoGrid:not(.library_toolbar_row)")]
+    let searchData = (searchTerm) => {
+        let normalizedSearchTerm = normalizeLibrarySearchTerm(searchTerm)
+        let visibleSections = [...document.querySelectorAll("#popupContainer div.autoGrid:not(.library_toolbar_row)")]
             .filter(elem => elem.dataset.hidden !== "true")
         try {
-            let results = allTiles.filter(elem => !elem.title || elem.title.toLowerCase().indexOf(normalizedSearchTerm) !== -1)
-            if (results.length > 0 || normalizedSearchTerm === "") {
-                hidableSections.forEach(elem => elem.style.display = "grid")
+            visibleSections.forEach(container => {
+                let paginatedType = getPaginatedTypeForContainer(container)
+                if (!!paginatedType) {
+                    let state = rebuildPaginatedSectionForSearch(paginatedType, normalizedSearchTerm)
+                    container.style.display = normalizedSearchTerm !== "" && state.totalCount <= 0 ? "none" : "grid"
+                    return
+                }
 
-                allTiles.forEach(elem => {
-                    if (!elem.classList.contains("searchExclude")) {
-                        elem.style.display = normalizedSearchTerm === "" ? "unset" : "none"
-                    }
-                })
-                results.forEach(elem => {
-                    if (!elem.classList.contains("searchExclude")) {
-                        elem.style.display = "unset"
-                    }
-                })
-                if (normalizedSearchTerm !== "") {
-                    hidableSections.filter(elem => [...elem.querySelectorAll(".tile")].filter(child => child.checkVisibility()).length == 1).forEach(elem => elem.style.display = "none")
-                }
-            }
-            else {
-                hidableSections.forEach(elem => elem.style.display = "grid")
-                allTiles.forEach(elem => {
-                    if (!elem.classList.contains("searchExclude")) {
-                        elem.style.display = "unset"
-                    }
-                })
-            }
+                let visibleResultCount = applyNonPaginatedSearchFilter(container, normalizedSearchTerm)
+                container.style.display = normalizedSearchTerm !== "" && visibleResultCount <= 0 ? "none" : "grid"
+            })
+            maybeLoadNextSectionPages()
         }
-        catch {
-            hidableSections.forEach(elem => elem.style.display = "grid")
-            allTiles.forEach(elem => {
-                if (!elem.classList.contains("searchExclude")) {
-                    elem.style.display = "unset"
-                }
+        catch (e) {
+            console.error("Could not apply library search", e)
+            visibleSections.forEach(elem => {
+                elem.style.display = "grid"
+                ;[...elem.querySelectorAll(".tile")].forEach(tile => {
+                    if (!tile.classList.contains("searchExclude")) {
+                        tile.style.display = "unset"
+                    }
+                })
             })
         }
     }
@@ -2186,29 +2491,99 @@ let showCharacterList = async (event = undefined, serverLoad = false, isReturn =
     let buildSectionContent = undefined
 
     const PAGINATED_LIBRARY_TYPES = ["Character", "World Info", "Save", "Document", "Autosave"]
+    const PAGINATED_LIBRARY_TYPE_TO_CONTAINER_CLASS = {
+        "Character": "Character",
+        "World Info": "World_Info",
+        "Save": "Save",
+        "Document": "Document"
+    }
     let sectionPaginationState = {}
 
-    let getSectionTotalCount = (type) => {
-        return (allCharacterNames || []).filter(meta => getTypeFromAllCharacterData(meta) === type).length
+    let getSectionSourceItems = (type, normalizedSearchTerm = "") => {
+        let sourceItems = (allCharacterNames || []).filter(meta => getTypeFromAllCharacterData(meta) === type)
+        if (normalizedSearchTerm !== "") {
+            sourceItems = sourceItems.filter(meta => `${meta?.name || ""}`.toLowerCase().indexOf(normalizedSearchTerm) !== -1)
+        }
+        return sourceItems
     }
 
-    let initializeSectionPaginationState = (type) => {
+    let initializeSectionPaginationState = (type, normalizedSearchTerm = "") => {
+        let sourceItems = getSectionSourceItems(type, normalizedSearchTerm)
         sectionPaginationState[type] = {
             loadedCount: 0,
-            totalCount: getSectionTotalCount(type)
+            totalCount: sourceItems.length,
+            sourceItems,
+            searchTerm: normalizedSearchTerm
         }
         return sectionPaginationState[type]
     }
 
-    let loadNextSectionPage = (type) => {
+    let getSectionPaginationState = (type, normalizedSearchTerm = undefined) => {
+        let resolvedSearchTerm = normalizedSearchTerm === undefined
+            ? normalizeLibrarySearchTerm(searchInput?.value || "")
+            : normalizedSearchTerm
         let state = sectionPaginationState[type]
+        if (!state || state.searchTerm !== resolvedSearchTerm) {
+            return initializeSectionPaginationState(type, resolvedSearchTerm)
+        }
+        if (!Array.isArray(state.sourceItems)) {
+            state.sourceItems = getSectionSourceItems(type, resolvedSearchTerm)
+        }
+        state.totalCount = state.sourceItems.length
+        return state
+    }
+
+    let getPaginatedTypeForContainer = (containerElem) => {
+        for (let i = 0; i < PAGINATED_LIBRARY_TYPES.length; i++) {
+            let type = PAGINATED_LIBRARY_TYPES[i]
+            let className = PAGINATED_LIBRARY_TYPE_TO_CONTAINER_CLASS[type]
+            if (!!className && containerElem?.classList?.contains(className)) {
+                return type
+            }
+        }
+        return undefined
+    }
+
+    let resetSectionContainerToHeader = (containerElem) => {
+        while (containerElem?.children?.length > 1) {
+            containerElem.removeChild(containerElem.lastChild)
+        }
+    }
+
+    let rebuildPaginatedSectionForSearch = (type, normalizedSearchTerm = "") => {
+        let container = getContainerForType(type, TYPE_TOOLTIPS[type])
+        resetSectionContainerToHeader(container)
+        let state = initializeSectionPaginationState(type, normalizedSearchTerm)
+        state.loadedCount = buildSectionContent(type, 0, LIBRARY_PAGINATION_CHUNK_SIZE, false, state.sourceItems)
+        return state
+    }
+
+    let applyNonPaginatedSearchFilter = (containerElem, normalizedSearchTerm = "") => {
+        let nonHeaderTiles = [...containerElem.querySelectorAll(".tile")].filter(tile => !tile.classList.contains("searchExclude"))
+        if (normalizedSearchTerm === "") {
+            nonHeaderTiles.forEach(tile => tile.style.display = "unset")
+            return nonHeaderTiles.length
+        }
+        let visibleResultCount = 0
+        nonHeaderTiles.forEach(tile => {
+            let doesMatch = !tile.title || tile.title.toLowerCase().indexOf(normalizedSearchTerm) !== -1
+            tile.style.display = doesMatch ? "unset" : "none"
+            if (doesMatch) {
+                visibleResultCount += 1
+            }
+        })
+        return visibleResultCount
+    }
+
+    let loadNextSectionPage = (type) => {
+        let state = getSectionPaginationState(type)
         if (!state || typeof buildSectionContent !== "function") {
             return
         }
         if (state.loadedCount >= state.totalCount) {
             return
         }
-        let renderedCount = buildSectionContent(type, state.loadedCount, LIBRARY_PAGINATION_CHUNK_SIZE, true)
+        let renderedCount = buildSectionContent(type, state.loadedCount, LIBRARY_PAGINATION_CHUNK_SIZE, true, state.sourceItems)
         if (renderedCount <= 0) {
             state.loadedCount = state.totalCount
             return
@@ -2216,27 +2591,18 @@ let showCharacterList = async (event = undefined, serverLoad = false, isReturn =
         state.loadedCount = Math.min(state.totalCount, state.loadedCount + renderedCount)
     }
 
-    let loadAllSectionPages = (types = []) => {
-        for (let i = 0; i < types.length; i++) {
-            let type = types[i]
-            let state = sectionPaginationState[type]
-            while (!!state && state.loadedCount < state.totalCount) {
-                loadNextSectionPage(type)
-            }
-        }
-    }
-
     let getVisiblePaginatedTypes = () => {
+        let isSearchActive = normalizeLibrarySearchTerm(searchInput?.value || "") !== ""
         return PAGINATED_LIBRARY_TYPES.filter(type => {
+            if (isSearchActive && !PAGINATED_LIBRARY_TYPE_TO_CONTAINER_CLASS[type]) {
+                return false
+            }
             let container = getContainerForType(type, TYPE_TOOLTIPS[type])
-            return container?.dataset?.hidden === "false"
+            return container?.dataset?.hidden === "false" && container?.style?.display !== "none"
         })
     }
 
     let maybeLoadNextSectionPages = () => {
-        if ((searchInput?.value || "").trim() !== "") {
-            return
-        }
         let contentElem = popupUtils?.contentElem
         if (!contentElem || contentElem.scrollHeight <= 0) {
             return
@@ -2319,15 +2685,21 @@ let showCharacterList = async (event = undefined, serverLoad = false, isReturn =
     }
 
     // Build tiles for a standard allCharacterNames type (Character / World Info / Save / Document / Autosave)
-    buildSectionContent = (type, startIndex = 0, maxCount = Number.MAX_SAFE_INTEGER, appendMode = false) => {
+    buildSectionContent = (type, startIndex = 0, maxCount = Number.MAX_SAFE_INTEGER, appendMode = false, sourceItems = undefined) => {
         let container = getContainerForType(type, TYPE_TOOLTIPS[type])
         if (!appendMode) {
             addPlusTilesToContainer(container, type)
         }
+        let itemsToRender = Array.isArray(sourceItems) ? sourceItems : allCharacterNames
         let matchedIndex = 0
         let renderedCount = 0
-        for (let i = 0; i < allCharacterNames.length; i++) {
-            let metadata = allCharacterNames[i], { name } = metadata, itemType = getTypeFromAllCharacterData(metadata);
+        for (let i = 0; i < itemsToRender.length; i++) {
+            let metadata = itemsToRender[i]
+            if (!metadata || typeof metadata !== "object") {
+                continue
+            }
+            let { name } = metadata
+            let itemType = getTypeFromAllCharacterData(metadata)
             if (itemType !== type) continue
             if (matchedIndex < startIndex) {
                 matchedIndex += 1
@@ -2620,8 +2992,8 @@ let showCharacterList = async (event = undefined, serverLoad = false, isReturn =
 
     // Builder: Autosave section (local tiles + optional server autosaves)
     let buildAutosaveTiles = async () => {
-        let autosaveState = initializeSectionPaginationState("Autosave")
-        autosaveState.loadedCount = buildSectionContent("Autosave", 0, LIBRARY_PAGINATION_CHUNK_SIZE, false)
+        let autosaveState = initializeSectionPaginationState("Autosave", "")
+        autosaveState.loadedCount = buildSectionContent("Autosave", 0, LIBRARY_PAGINATION_CHUNK_SIZE, false, autosaveState.sourceItems)
         if (is_using_kcpp_with_server_saving()) {
             try {
                 let autoSaves = await getServerSaves({ typeName: "Autosave" })
@@ -2771,20 +3143,20 @@ let showCharacterList = async (event = undefined, serverLoad = false, isReturn =
         if (label === "Autosaves")       { await buildAutosaveTiles() }
         else if (label === "Scenarios")  { await buildScenariosTiles() }
         else if (label === "Characters") {
-            let state = initializeSectionPaginationState("Character")
-            state.loadedCount = buildSectionContent("Character", 0, LIBRARY_PAGINATION_CHUNK_SIZE, false)
+            let state = initializeSectionPaginationState("Character", "")
+            state.loadedCount = buildSectionContent("Character", 0, LIBRARY_PAGINATION_CHUNK_SIZE, false, state.sourceItems)
         }
         else if (label === "World Info") {
-            let state = initializeSectionPaginationState("World Info")
-            state.loadedCount = buildSectionContent("World Info", 0, LIBRARY_PAGINATION_CHUNK_SIZE, false)
+            let state = initializeSectionPaginationState("World Info", "")
+            state.loadedCount = buildSectionContent("World Info", 0, LIBRARY_PAGINATION_CHUNK_SIZE, false, state.sourceItems)
         }
         else if (label === "Saves") {
-            let state = initializeSectionPaginationState("Save")
-            state.loadedCount = buildSectionContent("Save", 0, LIBRARY_PAGINATION_CHUNK_SIZE, false)
+            let state = initializeSectionPaginationState("Save", "")
+            state.loadedCount = buildSectionContent("Save", 0, LIBRARY_PAGINATION_CHUNK_SIZE, false, state.sourceItems)
         }
         else if (label === "Documents") {
-            let state = initializeSectionPaginationState("Document")
-            state.loadedCount = buildSectionContent("Document", 0, LIBRARY_PAGINATION_CHUNK_SIZE, false)
+            let state = initializeSectionPaginationState("Document", "")
+            state.loadedCount = buildSectionContent("Document", 0, LIBRARY_PAGINATION_CHUNK_SIZE, false, state.sourceItems)
         }
     }
     // Build the Bulk container (tiles instead of buttons)
@@ -2872,6 +3244,11 @@ let showCharacterList = async (event = undefined, serverLoad = false, isReturn =
         syncTile.addEventListener("click", () => putAllCharacterManagerData())
         serverContainer.appendChild(syncTile)
     }
+
+    let pruneTile = createIcon("Prune thumbnails", "url('/static/img/bin.svg')")
+    pruneTile.title = "Repair and prune thumbnail block stores (can be slow)"
+    pruneTile.addEventListener("click", () => pruneLibraryThumbnailStores())
+    serverContainer.appendChild(pruneTile)
 
     // Build the dropdown type selector toolbar
     let toolbarRow = document.createElement("div")

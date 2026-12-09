@@ -9257,6 +9257,11 @@ def prepDataDB():
                 """
                 cursor.execute(sql)
 
+            sql = """CREATE INDEX IF NOT EXISTS idx_saveData_name
+            ON saveData(name);
+            """
+            cursor.execute(sql)
+
             # Remake views
             sql = "drop view if exists saveOverview;"
             cursor.execute(sql)
@@ -9334,6 +9339,37 @@ def getSaveData(whereClause = "", whereArgs = []):
         for save in saves:
             savesOut[save["name"]] = save
     return savesOut
+
+# Gets one save payload by exact filename
+def getSaveDataByName(saveName, onlyPublicAndUnencrypted = False):
+    import sqlite3
+    prepDataDB()
+    with sqlite3.connect(getDBPath()) as con:
+        try:
+            cursor = con.cursor()
+            visibilityClause = " and isPublic = 1 and isEncrypted = 0" if onlyPublicAndUnencrypted else ""
+            row = cursor.execute(f"select encodedSave from saveOverview where name = ?{visibilityClause} limit 1;", [saveName]).fetchone()
+            cursor.close()
+            return row[0] if row is not None and len(row) > 0 else None
+        # Handle errors
+        except sqlite3.Error as error:
+            print(f'Error occurred - {error}')
+            return None
+
+# Checks whether a save exists by exact filename
+def doesSaveExist(saveName):
+    import sqlite3
+    prepDataDB()
+    with sqlite3.connect(getDBPath()) as con:
+        try:
+            cursor = con.cursor()
+            row = cursor.execute("select 1 from saveData where name = ? limit 1;", [saveName]).fetchone()
+            cursor.close()
+            return row is not None
+        # Handle errors
+        except sqlite3.Error as error:
+            print(f'Error occurred - {error}')
+            return False
         
 # Executes an insert on the data DB (based on the table name and a dict which sets the keys and values)
 def executeInsertFromDict(tableName, rowData):
@@ -12801,13 +12837,10 @@ Change Mode<br>
                         filename = tempbody.get('filename', "")
                 except Exception:
                     filename = ""
-                saves = {}
-                if not header_password_matches(self, args.adminpassword):
-                    saves = getSaveData(whereClause="WHERE isPublic = 1 and isEncrypted = 0;")
-                else:
-                    saves = getSaveData()
-                if filename != "" and filename in saves:
-                    jsonArray = json.dumps(saves[filename]["encodedSave"])
+                onlyPublicAndUnencrypted = not header_password_matches(self, args.adminpassword)
+                saveData = getSaveDataByName(filename, onlyPublicAndUnencrypted=onlyPublicAndUnencrypted)
+                if filename != "" and saveData is not None:
+                    jsonArray = json.dumps(saveData)
                     response_body = (jsonArray).encode()
                 else:
                     response_body = ("\{\}").encode()
@@ -12834,8 +12867,7 @@ Change Mode<br>
                             thumbnail = tempbody.get('thumbnail', None)
                     except Exception:
                         filename = ""
-                    saves = getSaves()
-                    if filename != "" and bodyData != "" and filename not in saves:
+                    if filename != "" and bodyData != "" and not doesSaveExist(filename):
                         groupMetadata = getDataMetadata("group", group)
                         typeMetadata = getDataMetadata("type", type)
                         if group is not None and groupMetadata is None:
@@ -12885,8 +12917,7 @@ Change Mode<br>
                             filename = tempbody.get('filename', "")
                     except Exception:
                         filename = ""
-                    saves = getSaves()
-                    if filename is not None and filename in saves:
+                    if filename is not None and filename != "" and doesSaveExist(filename):
                         if (deleteSave(filename)):
                             response_body = (json.dumps({"success": True}).encode())
                         else:
