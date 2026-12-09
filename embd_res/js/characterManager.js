@@ -434,13 +434,13 @@ let fetchRemoteDataByFilename = async (remoteEndpoint, filename) => {
     })
 }
 
-let parseRemoteThumbnailBlockPayload = (payloadData, password, isPayloadEncrypted) => {
+let parseRemoteThumbnailBlockPayload = async (payloadData, password, isPayloadEncrypted) => {
     if (isEmptyDataApiPayload(payloadData)) {
         return undefined
     }
     let decoded = payloadData
     if (isPayloadEncrypted) {
-        decoded = decrypt(password, payloadData)
+        decoded = await decrypt(password, payloadData)
     }
     return normalizeThumbnailBlockPayload(parseJsonSafe(decoded, {}))
 }
@@ -756,7 +756,7 @@ let syncThumbnailStoresToServer = async (password, isEncrypted) => {
 
         let encodedBlockData = blockData
         if (isEncrypted) {
-            encodedBlockData = encrypt(password, encodedBlockData)
+            encodedBlockData = await encrypt(password, encodedBlockData)
         }
 
         let filename = getThumbnailBlockRemoteFilename(blockId)
@@ -786,7 +786,7 @@ let syncThumbnailStoresToServer = async (password, isEncrypted) => {
 
     let manifestPayload = JSON.stringify(getThumbnailManifestForTransport(manifest))
     if (isEncrypted) {
-        manifestPayload = encrypt(password, manifestPayload)
+        manifestPayload = await encrypt(password, manifestPayload)
     }
 
     await deleteRemoteFileByFilename(remoteEndpoint, LIBRARY_THUMBNAIL_MANIFEST_REMOTE_FILENAME)
@@ -823,7 +823,7 @@ let hydrateThumbnailStoresFromServer = async (password, isEncrypted) => {
     }
 
     try {
-        let parsedManifestData = isEncrypted ? decrypt(password, manifestData) : manifestData
+        let parsedManifestData = isEncrypted ? await decrypt(password, manifestData) : manifestData
         let remoteManifest = normalizeThumbnailManifest(parseJsonSafe(parsedManifestData, {}))
         remoteManifest.pendingBlockIds = []
 
@@ -846,7 +846,7 @@ let hydrateThumbnailStoresFromServer = async (password, isEncrypted) => {
                 continue
             }
 
-            let decodedBlockData = isEncrypted ? decrypt(password, remoteBlockData) : remoteBlockData
+            let decodedBlockData = isEncrypted ? await decrypt(password, remoteBlockData) : remoteBlockData
             let parsedBlockData = parseJsonSafe(decodedBlockData, {})
             if (!!parsedBlockData?.entries && typeof parsedBlockData.entries === "object") {
                 await saveThumbnailBlockToIndexDB(blockId, parsedBlockData)
@@ -928,7 +928,7 @@ let pruneThumbnailStoresDeep = async ({ password = "", isEncrypted = false, incl
                 if (!isEmptyDataApiPayload(remotePayload)) {
                     let isRemotePayloadEncrypted = `${remoteSave?.isEncrypted || "0"}` === "1"
                     try {
-                        blockPayload = parseRemoteThumbnailBlockPayload(remotePayload, password, isRemotePayloadEncrypted)
+                        blockPayload = await parseRemoteThumbnailBlockPayload(remotePayload, password, isRemotePayloadEncrypted)
                     }
                     catch (e) {
                         throw new Error(`Could not decrypt thumbnail block ${filename}. Confirm the save password and retry. (${e})`)
@@ -1108,7 +1108,7 @@ let putAllCharacterManagerData = () => {
                             if (isEncrypted) {
                                 try
                                 {
-                                    data = encrypt(password, data)
+                                    data = await encrypt(password, data)
                                 }
                                 catch (e)
                                 {
@@ -1159,7 +1159,7 @@ let putAllCharacterManagerData = () => {
                         if (isEncrypted) {
                             try
                             {
-                                data = encrypt(password, data)
+                                data = await encrypt(password, data)
                             }
                             catch (e)
                             {
@@ -1268,7 +1268,7 @@ let loadAllCharacterManagerData = () => {
                         if (!!saveData && !isEmptyDataApiPayload(saveData)) {
                             try
                             {
-                                let managerData = isEncrypted ? decrypt(password, saveData) : saveData;
+                                let managerData = isEncrypted ? await decrypt(password, saveData) : saveData;
                                 managerData = JSON.parse(managerData)
                                 if (Array.isArray(managerData)) {
                                     managerStoredData = managerData

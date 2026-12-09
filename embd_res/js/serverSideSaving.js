@@ -146,14 +146,20 @@ loadServerSave = async (saveName, isEncrypted) => {
         body: JSON.stringify({ filename: saveName })
     })
         .then(resp => resp.json())
-        .then(saveData => {
+        .then(async saveData => {
             if (isEncrypted) {
-                inputBox("Please input save password:", "Save Password Required", lastUsedSavePassword, "(Input Save Password)", () => {
+                inputBox("Please input save password:", "Save Password Required", lastUsedSavePassword, "(Input Save Password)", async () => {
                     let userinput = getInputBoxValue();
                     userinput = userinput.trim();
                     if (userinput != null && userinput != "") {
                         lastUsedSavePassword = userinput
-                        loadServerFile(saveName, decrypt(lastUsedSavePassword, saveData))
+                        try {
+                            let decryptedSaveData = await decrypt(lastUsedSavePassword, saveData)
+                            loadServerFile(saveName, decryptedSaveData)
+                        }
+                        catch (e) {
+                            handleError(e)
+                        }
                     }
                 }, false, false, true);
             }
@@ -363,7 +369,7 @@ submitSaveToDB.onclick = async () => {
         let isEncrypted = false
         if (serverSavesPassword.value.trim() !== "") {
             lastUsedSavePassword = serverSavesPassword.value.trim()
-            lastFileData = encrypt(lastUsedSavePassword, lastFileData)
+            lastFileData = await encrypt(lastUsedSavePassword, lastFileData)
             isEncrypted = true
         }
 

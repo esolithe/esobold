@@ -32964,9 +32964,9 @@ Current version indicated by LITEVER below.
 									body: JSON.stringify({ filename: remoteKey })
 								})
 									.then(resp => resp.json())
-									.then(saveData => {
-										let handler = () => {
-											let managerData = !!isEncrypted ? decrypt(window.lastUsedSavePassword, saveData) : saveData;
+									.then(async saveData => {
+										let handler = async () => {
+											let managerData = !!isEncrypted ? await decrypt(window.lastUsedSavePassword, saveData) : saveData;
 											managerData = JSON.parse(managerData)
 											let { type, thumbnail, thumbnailHash } = managerData
 											delete managerData["type"]
