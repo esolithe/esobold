@@ -433,9 +433,9 @@ loadServerFile = async (fileName, b64Data) => {
 
 let originalLoadSelectedFile = load_selected_file
 
-load_selected_file = (file) => {
+load_selected_file = (selectedFile, to_groupchat=false, load_confirmed=false) => {
     loadingNewGame = true
-    originalLoadSelectedFile(file)
+    originalLoadSelectedFile(selectedFile, to_groupchat, load_confirmed)
 }
 
 // Append button with the third party mod button as that's the one place editing the menu
