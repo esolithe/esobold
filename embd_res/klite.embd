@@ -6958,12 +6958,13 @@ Current version indicated by LITEVER below.
 			name: charName,
 			data: data
 		}
-		indexeddb_save(getCharacterStorageKey(characterId), JSON.stringify(dataToSave)).then(() => {
+		return indexeddb_save(getCharacterStorageKey(characterId), JSON.stringify(dataToSave)).then(() => {
 			upsertCharacterMetadata({ id: characterId, name: charName, type: "Save" })
 			updateCharacterListFromAllDe();
 		}).catch((e) => {
 			releaseName();
 			console.error(e);
+			throw e;
 		})
 	}
 
@@ -6991,12 +6992,13 @@ Current version indicated by LITEVER below.
 			name: charName,
 			data: data
 		}
-		indexeddb_save(getCharacterStorageKey(characterId), JSON.stringify(dataToSave)).then(() => {
+		return indexeddb_save(getCharacterStorageKey(characterId), JSON.stringify(dataToSave)).then(() => {
 			upsertCharacterMetadata({ id: characterId, name: charName, type: "Scenario" })
 			updateCharacterListFromAllDe();
 		}).catch((e) => {
 			releaseName();
 			console.error(e);
+			throw e;
 		})
 	}
 

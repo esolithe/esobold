@@ -435,13 +435,13 @@ let fetchRemoteDataByFilename = async (remoteEndpoint, filename) => {
     })
 }
 
-let parseRemoteThumbnailBlockPayload = async (payloadData, password, isPayloadEncrypted) => {
+let parseRemoteThumbnailBlockPayload = async (payloadData, password, isPayloadEncrypted, decryptLabel = "Decrypting thumbnail block") => {
     if (isEmptyDataApiPayload(payloadData)) {
         return undefined
     }
     let decoded = payloadData
     if (isPayloadEncrypted) {
-        decoded = await decrypt(password, payloadData)
+        decoded = await decrypt(password, payloadData, decryptLabel)
     }
     return normalizeThumbnailBlockPayload(parseJsonSafe(decoded, {}))
 }
@@ -884,11 +884,11 @@ let migrateRemoteLibraryEncryptionState = async ({ remoteEndpoint, previousEncry
 
             let payloadIsEncrypted = isRemoteEncryptedFlag(saveMeta?.isEncrypted)
             let plaintextPayload = payloadIsEncrypted
-                ? await decrypt(oldPassword, remotePayload)
+                ? await decrypt(oldPassword, remotePayload, `Decrypting migrated remote save: ${filename}`)
                 : normalizeRemotePayloadString(remotePayload)
 
             let nextPayload = nextIsEncrypted
-                ? await encrypt(nextPassword, plaintextPayload)
+                ? await encrypt(nextPassword, plaintextPayload, `Encrypting migrated remote save: ${filename}`)
                 : plaintextPayload
 
             await putRemoteDataFile(remoteEndpoint, {
@@ -963,6 +963,8 @@ let syncThumbnailStoresToServer = async (password, isEncrypted) => {
     let referencedBlockIdSet = new Set(referencedBlockIds)
 
     for (let i = 0; i < pendingBlockIds.length; i++) {
+        waitingToast.setText(`Syncing thumbnail blocks (${i + 1}/${pendingBlockIds.length})`)
+        waitingToast.show()
         let blockId = pendingBlockIds[i]
         let blockData = await indexeddb_load(getThumbnailBlockIndexDBKey(blockId), "")
         if (blockData === undefined || blockData === "" || blockData === "{}") {
@@ -974,7 +976,7 @@ let syncThumbnailStoresToServer = async (password, isEncrypted) => {
 
         let encodedBlockData = blockData
         if (isEncrypted) {
-            encodedBlockData = await encrypt(password, encodedBlockData)
+            encodedBlockData = await encrypt(password, encodedBlockData, `Encrypting thumbnail block ${i + 1}/${pendingBlockIds.length}`)
         }
 
         let filename = getThumbnailBlockRemoteFilename(blockId)
@@ -1009,6 +1011,9 @@ let syncThumbnailStoresToServer = async (password, isEncrypted) => {
         if (didUploadBlock) {
             uploadedBlockIds.push(blockId)
         }
+
+        blockData = undefined
+        encodedBlockData = undefined
     }
 
     let syncReport = {
@@ -1029,7 +1034,7 @@ let syncThumbnailStoresToServer = async (password, isEncrypted) => {
 
     let manifestPayload = JSON.stringify(getThumbnailManifestForTransport(manifest))
     if (isEncrypted) {
-        manifestPayload = await encrypt(password, manifestPayload)
+        manifestPayload = await encrypt(password, manifestPayload, "Encrypting thumbnail manifest")
     }
 
     await putRemoteDataFile(remoteEndpoint, {
@@ -1075,7 +1080,7 @@ let hydrateThumbnailStoresFromServer = async (password, isEncrypted) => {
     }
 
     try {
-        let parsedManifestData = isEncrypted ? await decrypt(password, manifestData) : manifestData
+        let parsedManifestData = isEncrypted ? await decrypt(password, manifestData, "Decrypting thumbnail manifest") : manifestData
         let remoteManifest = normalizeThumbnailManifest(parseJsonSafe(parsedManifestData, {}))
         remoteManifest.pendingBlockIds = []
 
@@ -1107,7 +1112,7 @@ let hydrateThumbnailStoresFromServer = async (password, isEncrypted) => {
                 if (!remoteBlockMeta) {
                     isBlockEncrypted = !!isEncrypted
                 }
-                let decodedBlockData = isBlockEncrypted ? await decrypt(password, remoteBlockData) : normalizeRemotePayloadString(remoteBlockData)
+                let decodedBlockData = isBlockEncrypted ? await decrypt(password, remoteBlockData, `Decrypting thumbnail block ${i + 1}/${remoteManifest.blockOrder.length}`) : normalizeRemotePayloadString(remoteBlockData)
                 let parsedBlockData = parseJsonSafe(decodedBlockData, {})
                 if (!!parsedBlockData?.entries && typeof parsedBlockData.entries === "object") {
                     await saveThumbnailBlockToIndexDB(blockId, parsedBlockData)
@@ -1206,7 +1211,7 @@ let pruneThumbnailStoresDeep = async ({ password = "", isEncrypted = false, incl
                 if (!isEmptyDataApiPayload(remotePayload)) {
                     let isRemotePayloadEncrypted = isRemoteEncryptedFlag(remoteSave?.isEncrypted)
                     try {
-                        blockPayload = await parseRemoteThumbnailBlockPayload(remotePayload, password, isRemotePayloadEncrypted)
+                        blockPayload = await parseRemoteThumbnailBlockPayload(remotePayload, password, isRemotePayloadEncrypted, `Decrypting thumbnail block ${filename}`)
                     }
                     catch (e) {
                         throw new Error(`Could not decrypt thumbnail block ${filename}. Confirm the save password and retry. (${e})`)
@@ -1360,7 +1365,7 @@ let putAllCharacterManagerData = () => {
                         }
                     })
 
-                    waitingToast.setText("Syncing thumbnail blocks")
+                    waitingToast.setText("Syncing thumbnail blocks (pre-stage before library items)")
                     waitingToast.show()
                     await syncThumbnailStoresToServer(password, isEncrypted)
 
@@ -1384,7 +1389,7 @@ let putAllCharacterManagerData = () => {
                                 return
                             }
 
-                            waitingToast.setText(`Sending data ${name} (${currentIndex + 1}/${totalCount})`)
+                            waitingToast.setText(`Uploading library item ${name} (${currentIndex + 1}/${totalCount})`)
                             waitingToast.show()
 
                             let generatedId = id || data?.id || getRemoteManagerFilenameForName(name)
@@ -1403,14 +1408,23 @@ let putAllCharacterManagerData = () => {
 
                             let plainData = JSON.stringify(data)
                             let plainDataHash = await computeThumbnailHash(plainData)
-                            let shouldUploadData = shouldForceResync || remoteSyncState.itemHashes[`${generatedId}`] !== plainDataHash || !remoteManagerNames.has(`${generatedId}`)
+                            let remoteFilename = `${generatedId}`
+                            let remoteFileExists = remoteManagerNames.has(remoteFilename)
+                            let shouldUploadData = shouldForceResync || remoteSyncState.itemHashes[remoteFilename] !== plainDataHash || !remoteFileExists
                             if (!shouldUploadData) {
+                                data = undefined
+                                plainData = undefined
                                 return
+                            }
+
+                            if (remoteFileExists) {
+                                await deleteRemoteFileByFilename(remoteEndpoint, remoteFilename)
+                                remoteManagerNames.delete(remoteFilename)
                             }
 
                             let encodedData = plainData
                             if (isEncrypted) {
-                                encodedData = await encrypt(password, plainData)
+                                encodedData = await encrypt(password, plainData, `Encrypting library item ${name} (${currentIndex + 1}/${totalCount})`)
                             }
 
                             let bodyData = {
@@ -1422,20 +1436,27 @@ let putAllCharacterManagerData = () => {
                                 thumbnail: null
                             }
                             await putRemoteDataFile(remoteEndpoint, bodyData)
-                            remoteSyncState.itemHashes[`${generatedId}`] = plainDataHash
-                            remoteManagerNames.add(`${generatedId}`)
+                            remoteSyncState.itemHashes[remoteFilename] = plainDataHash
+                            remoteManagerNames.add(remoteFilename)
+                            data = undefined
+                            plainData = undefined
+                            encodedData = undefined
                         })
 
                         // Push metadata after character sync so hashes and references are up to date.
                         let name = "allCharacterMetadata", data = managerMetadataPayload
-                        waitingToast.setText(`Sending data ${name}`)
+                        waitingToast.setText(`Uploading library metadata`)
                         waitingToast.show()
                         data = JSON.stringify(data)
                         let metadataHash = await computeThumbnailHash(data)
                         let shouldUploadMetadata = shouldForceResync || remoteSyncState.metadataHash !== metadataHash || !remoteManagerNames.has(name)
                         if (shouldUploadMetadata) {
+                            if (remoteManagerNames.has(name)) {
+                                await deleteRemoteFileByFilename(remoteEndpoint, name)
+                                remoteManagerNames.delete(name)
+                            }
                             if (isEncrypted) {
-                                data = await encrypt(password, data)
+                                data = await encrypt(password, data, "Encrypting library metadata")
                             }
                             let bodyData = {
                                 filename: name,
@@ -1449,6 +1470,7 @@ let putAllCharacterManagerData = () => {
                             remoteSyncState.metadataHash = metadataHash
                             remoteManagerNames.add(name)
                         }
+                        data = undefined
                     }
                     catch (e) {
                         throw new Error(`Error sending manager data: ${e}`)
@@ -1525,7 +1547,7 @@ let loadAllCharacterManagerData = () => {
                         if (!!saveData && !isEmptyDataApiPayload(saveData)) {
                             try
                             {
-                                let managerData = isEncrypted ? await decrypt(password, saveData) : saveData;
+                                let managerData = isEncrypted ? await decrypt(password, saveData, "Decrypting library metadata") : saveData;
                                 managerData = JSON.parse(managerData)
                                 if (Array.isArray(managerData)) {
                                     managerStoredData = managerData
@@ -1576,16 +1598,16 @@ window.loadAllCharacterManagerData = loadAllCharacterManagerData
 
 let migrateOldData = async () => {
     let saveKLiteSaveToIndexDBIfNew = (name, data) => {
-        let nameToCheck = name.replaceAll(/[^\w()_\-'",!\[\].]/g, " ").replaceAll(/\s+/g, " ").trim();
-        if (allCharacterNames.find(meta => nameToCheck === meta.name) === undefined) {
-            saveKLiteSaveToIndexDB(name, data)
+        if (getLibraryMetaForName(name) === undefined) {
+            return Promise.resolve(saveKLiteSaveToIndexDB(name, data))
         }
+        return Promise.resolve(false)
     }
     let saveKLiteScenarioToIndexDBIfNew = (name, data) => {
-        let nameToCheck = name.replaceAll(/[^\w()_\-'",!\[\].]/g, " ").replaceAll(/\s+/g, " ").trim();
-        if (allCharacterNames.find(meta => nameToCheck === meta.name) === undefined) {
-            saveKLiteScenarioToIndexDB(name, data)
+        if (getLibraryMetaForName(name) === undefined) {
+            return Promise.resolve(saveKLiteScenarioToIndexDB(name, data))
         }
+        return Promise.resolve(false)
     }
 
     // Handle saves from IndexDB slots
@@ -1594,7 +1616,7 @@ let migrateOldData = async () => {
         slotpromises.push(Promise.all([indexeddb_load("slot_" + i + "_meta", ""), indexeddb_load("slot_" + i + "_data", "")]));
     }
     await Promise.all((await Promise.all(slotpromises)).map(res => {
-        [name, data] = res
+        let [name, data] = res
         return {
             name,
             data: data
@@ -2183,6 +2205,37 @@ let loadWorldInfoFromLibraryByName = async (name) => {
     current_wi = current_wi.filter(wi => wi?.folder !== name)
     current_wi.push(...wiToAdd)
     return true
+}
+
+let loadLibraryEntryByName = async (name, entryTypeName, loader) => {
+    try {
+        let charData = await getCharacterData(name)
+        if (!doesObjectHaveKeys(charData) || charData?.data === undefined || charData?.data === null) {
+            throw new Error("Missing library payload")
+        }
+        await Promise.resolve(loader(charData.data, charData))
+        return true
+    }
+    catch (e) {
+        console.error(e)
+        handleError(`Could not load ${entryTypeName}: ${name}`)
+        return false
+    }
+}
+
+let loadLibraryPayload = async (entryTypeName, label, payload, loader) => {
+    try {
+        if (payload === undefined || payload === null || (typeof payload === "object" && !Array.isArray(payload) && Object.keys(payload).length === 0)) {
+            throw new Error("Missing library payload")
+        }
+        await Promise.resolve(loader(payload))
+        return true
+    }
+    catch (e) {
+        console.error(e)
+        handleError(`Could not load ${entryTypeName}: ${label}`)
+        return false
+    }
 }
 
 let lastObjForRendering = undefined
@@ -2774,9 +2827,11 @@ let showCharacterList = async (event = undefined, serverLoad = false, isReturn =
             let data = await syncAutosave(name);
             contents = createDetailsContent(name);
             data.forEach(autosave => {
-                createButtonInputSection(contents, undefined, "Autosave", autosave.saveCreationDate, () => {
+                createButtonInputSection(contents, undefined, "Autosave", autosave.saveCreationDate, async () => {
                     popupUtils.reset()
-                    kai_json_load(autosave)
+                    await loadLibraryPayload("autosave", autosave?.saveCreationDate || name, autosave, (payload) => {
+                        kai_json_load(payload, false)
+                    })
                 })
             })
         }
@@ -3079,8 +3134,9 @@ let showCharacterList = async (event = undefined, serverLoad = false, isReturn =
 
                     popupUtils.reset().title("Character Options").content(contents).css("min-height", "50%").css("min-width", "50%").button("Back", () => showCharacterList(undefined, false, true)).button("Load character", async () => {
                         popupUtils.reset()
-                        let charData = await getCharacterData(name)
-                        load_tavern_obj(charData.data);
+                        await loadLibraryEntryByName(name, "character", (payload) => {
+                            load_tavern_obj(payload)
+                        })
                     }).button("Add character to WI", async () => {
                         popupUtils.reset()
                         await window.loadByCharacterNameIntoWI(name)
@@ -3206,8 +3262,9 @@ let showCharacterList = async (event = undefined, serverLoad = false, isReturn =
 
                     popupUtils.reset().title("Save Options").content(contents).css("min-height", "50%").css("min-width", "50%").button("Back", () => showCharacterList(undefined, false, true)).button("Load save", async () => {
                         popupUtils.reset()
-                        let charData = await getCharacterData(name)
-                        kai_json_load(charData.data, false);
+                        await loadLibraryEntryByName(name, "save", (payload) => {
+                            kai_json_load(payload, false)
+                        })
                     }).button("Overwrite save", async () => {
                         popupUtils.reset()
                         waitingToast.setText(`Overwriting data ${name}`)
@@ -3375,8 +3432,9 @@ let showCharacterList = async (event = undefined, serverLoad = false, isReturn =
                     .button("Back", () => showCharacterList(undefined, false, true))
                     .button("Load scenario", async () => {
                         popupUtils.reset()
-                        let charData = await getCharacterData(name)
-                        kai_scenario_load(charData.data)
+                        await loadLibraryEntryByName(name, "scenario", (payload) => {
+                            kai_scenario_load(payload)
+                        })
                     })
                     .button("Download scenario", async () => {
                         popupUtils.reset()
@@ -3498,9 +3556,15 @@ let showCharacterList = async (event = undefined, serverLoad = false, isReturn =
         popupUtils.reset()
         waitingToast.setText(`Migrating old data`)
         waitingToast.show()
-        await migrateOldData()
-        waitingToast.setText(`Migration complete`)
-        setTimeout(() => { waitingToast.hide() }, 5000)
+        try {
+            await migrateOldData()
+            waitingToast.setText(`Migration complete`)
+            setTimeout(() => { waitingToast.hide() }, 3000)
+        }
+        catch (e) {
+            waitingToast.hide()
+            handleError(`Could not migrate old data: ${e}`)
+        }
     })
     addBulkTile("Delete all", "url('/static/img/bin.svg')", "Delete all local library data (cannot be undone)", async () => {
         popupUtils.reset()

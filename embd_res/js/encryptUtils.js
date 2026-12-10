@@ -15,6 +15,11 @@ let beginEncryptOperation = (operationLabel) => {
 	waitingToast.show()
 }
 
+let resolveEncryptOperationLabel = (labelLike, fallbackLabel) => {
+	let label = `${labelLike || ""}`.trim()
+	return label === "" ? fallbackLabel : label
+}
+
 let endEncryptOperation = () => {
 	pendingEncryptCount = Math.max(0, pendingEncryptCount - 1)
 	window["pending_encrypt"] = pendingEncryptCount > 0
@@ -182,8 +187,8 @@ let webCryptoDecrypt = async (password, envelope) => {
 	return new TextDecoder().decode(decryptedBuffer)
 }
 
-window.encrypt = async (key, data) => {
-	beginEncryptOperation("Encrypting")
+window.encrypt = async (key, data, operationLabel = "Encrypting") => {
+	beginEncryptOperation(resolveEncryptOperationLabel(operationLabel, "Encrypting"))
 
 	try {
 		let normalizedKey = `${key || ""}`
@@ -198,8 +203,8 @@ window.encrypt = async (key, data) => {
 	}
 }
 
-window.decrypt = async (key, data) => {
-	beginEncryptOperation("Decrypting")
+window.decrypt = async (key, data, operationLabel = "Decrypting") => {
+	beginEncryptOperation(resolveEncryptOperationLabel(operationLabel, "Decrypting"))
 
 	try {
 		let normalizedKey = `${key || ""}`
