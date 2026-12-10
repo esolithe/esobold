@@ -54,6 +54,22 @@ let removeLibraryMetaByName = (name) => {
     allCharacterNames = (allCharacterNames || []).filter(meta => normalizeLibraryStorageName(meta?.name) !== normalizedName)
 }
 
+let getCharacterStorageKeyForMeta = (metaLike, fallbackName = "Untitled") => {
+    let metaId = `${metaLike?.id || ""}`.trim()
+    if (metaId !== "") {
+        return `character_${metaId}`
+    }
+    return getCharacterStorageKeyForName(`${metaLike?.name || fallbackName}`)
+}
+
+let getRemoteManagerFilenameForMeta = (metaLike, fallbackName = "") => {
+    let metaId = `${metaLike?.id || ""}`.trim()
+    if (metaId !== "") {
+        return metaId
+    }
+    return getRemoteManagerFilenameForName(`${metaLike?.name || fallbackName}`)
+}
+
 let getAutosavesForName = async (charName, shouldAlsoSave = false) => {
     let remoteDataSettings = JSON.parse(await indexeddb_load("remoteDataSettings"))
     if (!!remoteDataSettings) {
@@ -171,17 +187,21 @@ let removeAutosave = async (autosaveName) => {
     await saveAutosaveToServer(charName, undefined, remoteAutosaveKey)
 }
 
-let removeFileFromServer = async (remoteEndpoint, fileName) => {
-    let targetFileName = getRemoteManagerFilenameForName(fileName)
-    await fetch(`${remoteEndpoint}/api/data/delete`, {
+let removeFileFromServer = async (remoteEndpoint, fileName, isResolvedFilename = false) => {
+    let targetFileName = isResolvedFilename ? `${fileName || ""}`.trim() : getRemoteManagerFilenameForName(fileName)
+    if (targetFileName === "") {
+        throw new Error("Missing remote filename for delete")
+    }
+    let message = await fetch(`${remoteEndpoint}/api/data/delete`, {
         method: "POST",
         headers: getAuthHeaders(),
         body: JSON.stringify({ filename: `${targetFileName}`.trim() })
     })
         .then(resp => resp.json())
-        .catch(e => {
-            handleError(e)
-        })
+    if (!!message?.success === false) {
+        throw new Error(message?.error || `Could not delete ${targetFileName}`)
+    }
+    return message
 }
 
 let doesObjectHaveKeys = (data) => {
@@ -676,11 +696,11 @@ let buildCompactMetadataEntries = (entries) => {
     })
 }
 
-let buildManagerMetadataPayload = async () => {
+let buildManagerMetadataPayloadForEntries = async (entries = []) => {
     await ensureLibraryThumbnailStores()
     return {
         schemaVersion: LIBRARY_MANAGER_SCHEMA_VERSION,
-        entries: buildCompactMetadataEntries(allCharacterNames || []),
+        entries: buildCompactMetadataEntries(entries || []),
         thumbnailManifest: {
             filename: LIBRARY_THUMBNAIL_MANIFEST_REMOTE_FILENAME,
             blockPrefix: LIBRARY_THUMBNAIL_BLOCK_REMOTE_PREFIX,
@@ -688,6 +708,10 @@ let buildManagerMetadataPayload = async () => {
             schemaVersion: LIBRARY_THUMBNAIL_SCHEMA_VERSION
         }
     }
+}
+
+let buildManagerMetadataPayload = async () => {
+    return buildManagerMetadataPayloadForEntries(allCharacterNames || [])
 }
 
 let normalizeRemoteSyncState = (stateLike = undefined) => {
@@ -949,6 +973,25 @@ let putRemoteDataFile = async (remoteEndpoint, bodyData) => {
         throw new Error(message?.error || "Cannot save remote data")
     }
     return message
+}
+
+let upsertRemoteManagerDataFile = async (remoteEndpoint, bodyData) => {
+    let filename = `${bodyData?.filename || ""}`.trim()
+    if (filename === "") {
+        throw new Error("Missing remote filename")
+    }
+
+    try {
+        await removeFileFromServer(remoteEndpoint, filename, true)
+    }
+    catch (e) {
+        let text = `${e || ""}`.toLowerCase()
+        if (!(text.includes("does not exists") || text.includes("does not exist"))) {
+            throw e
+        }
+    }
+
+    return putRemoteDataFile(remoteEndpoint, bodyData)
 }
 
 let syncThumbnailStoresToServer = async (password, isEncrypted) => {
@@ -2228,6 +2271,7 @@ let loadLibraryEntryByName = async (name, entryTypeName, loader) => {
     }
     catch (e) {
         console.error(e)
+        waitingToast.hide()
         handleError(`Could not load ${entryTypeName}: ${name}`)
         return false
     }
@@ -2243,8 +2287,92 @@ let loadLibraryPayload = async (entryTypeName, label, payload, loader) => {
     }
     catch (e) {
         console.error(e)
+        waitingToast.hide()
         handleError(`Could not load ${entryTypeName}: ${label}`)
         return false
+    }
+}
+
+let deleteLibraryEntryByMeta = async (metaLike, entryTypeName = "entry") => {
+    let entryName = `${metaLike?.name || ""}`.trim()
+    let entryId = `${metaLike?.id || ""}`.trim()
+    let storageKey = getCharacterStorageKeyForMeta(metaLike, entryName || "Untitled")
+    let remoteFilename = getRemoteManagerFilenameForMeta(metaLike, entryName)
+    let nextEntries = (allCharacterNames || []).filter(meta => {
+        if (entryId !== "") {
+            return `${meta?.id || ""}` !== entryId
+        }
+        return normalizeLibraryStorageName(meta?.name) !== normalizeLibraryStorageName(entryName)
+    })
+
+    try {
+        if (is_using_kcpp_with_server_saving()) {
+            await new Promise(resolve => promptForAdminPassword(resolve))
+            let remoteEndpoint = await getRemoteDataEndpoint()
+            waitingToast.setText(`Deleting ${entryTypeName} on server`)
+            waitingToast.show()
+            try {
+                await removeFileFromServer(remoteEndpoint, remoteFilename, true)
+            }
+            catch (e) {
+                let text = `${e || ""}`.toLowerCase()
+                if (!(text.includes("does not exists") || text.includes("does not exist"))) {
+                    throw e
+                }
+            }
+
+            let remoteSyncState = await loadRemoteSyncState()
+            let encryptionMarker = `${remoteSyncState?.encryptionMarker || "plain"}`
+            let metadataMustBeEncrypted = isEncryptedMarker(encryptionMarker)
+            let savePassword = ""
+            if (metadataMustBeEncrypted) {
+                let savePasswordData = await new Promise(resolve => promptForSavePassword(resolve))
+                savePassword = `${savePasswordData?.password || ""}`.trim()
+                if (savePassword === "") {
+                    throw new Error("Save password is required to persist encrypted metadata")
+                }
+                let expectedHash = getMarkerPasswordHash(encryptionMarker)
+                if (`${expectedHash || ""}` !== "") {
+                    let providedHash = await computeThumbnailHash(savePassword)
+                    if (`${providedHash || ""}` !== `${expectedHash}`) {
+                        throw new Error("Save password is incorrect")
+                    }
+                }
+            }
+
+            let managerMetadataPayload = await buildManagerMetadataPayloadForEntries(nextEntries)
+            let metadataPayload = JSON.stringify(managerMetadataPayload)
+            if (metadataMustBeEncrypted) {
+                metadataPayload = await encrypt(savePassword, metadataPayload, "Encrypting library metadata")
+            }
+
+            await upsertRemoteManagerDataFile(remoteEndpoint, {
+                filename: "allCharacterMetadata",
+                data: metadataPayload,
+                isEncrypted: metadataMustBeEncrypted ? "1" : "0",
+                group: null,
+                type: "Manager",
+                thumbnail: null
+            })
+
+            delete remoteSyncState.itemHashes[remoteFilename]
+            remoteSyncState.metadataHash = await computeThumbnailHash(JSON.stringify(managerMetadataPayload)) || ""
+            await saveRemoteSyncState(remoteSyncState)
+        }
+
+        libraryChangesOccurred = true
+        allCharacterNames = nextEntries
+        await indexeddb_save(storageKey)
+        updateCharacterListFromAll()
+        return true
+    }
+    catch (e) {
+        console.error(e)
+        handleError(`Could not delete ${entryTypeName}: ${entryName || remoteFilename}`)
+        return false
+    }
+    finally {
+        waitingToast.hide()
     }
 }
 
@@ -3171,16 +3299,10 @@ let showCharacterList = async (event = undefined, serverLoad = false, isReturn =
                     }).button("Delete character", async () => {
                         popupUtils.reset()
                         msgboxYesNo("Are you sure you wish to delete?  This will remove the server data if it is stored there as well.", "Library", async () => {
-                            if (is_using_kcpp_with_server_saving()) {
-                                await new Promise(resolve => promptForAdminPassword(resolve))
-                                let remoteEndpoint = await getRemoteDataEndpoint();
-                                await removeFileFromServer(remoteEndpoint, name)
+                            let deleted = await deleteLibraryEntryByMeta(metadata, "character")
+                            if (deleted) {
+                                showCharacterList(undefined, false, true)
                             }
-                            libraryChangesOccurred = true
-                            removeLibraryMetaByName(name)
-                            await indexeddb_save(getCharacterStorageKeyForName(name))
-                            updateCharacterListFromAll()
-                            showCharacterList(undefined, false, true)
                         })
                     }).button("Close", () => popupUtils.reset()).show();
                 }
@@ -3224,16 +3346,10 @@ let showCharacterList = async (event = undefined, serverLoad = false, isReturn =
                     }).button("Delete world info", async () => {
                         popupUtils.reset()
                         msgboxYesNo("Are you sure you wish to delete?  This will remove the server data if it is stored there as well.", "Library", async () => {
-                            if (is_using_kcpp_with_server_saving()) {
-                                await new Promise(resolve => promptForAdminPassword(resolve))
-                                let remoteEndpoint = await getRemoteDataEndpoint();
-                                await removeFileFromServer(remoteEndpoint, name)
+                            let deleted = await deleteLibraryEntryByMeta(metadata, "world info")
+                            if (deleted) {
+                                showCharacterList(undefined, false, true)
                             }
-                            libraryChangesOccurred = true
-                            removeLibraryMetaByName(name)
-                            await indexeddb_save(getCharacterStorageKeyForName(name))
-                            updateCharacterListFromAll()
-                            showCharacterList(undefined, false, true)
                         })
                     }).button("Close", () => popupUtils.reset()).show();
                 }
@@ -3295,23 +3411,23 @@ let showCharacterList = async (event = undefined, serverLoad = false, isReturn =
                     }).button("Delete save", async () => {
                         popupUtils.reset()
                         msgboxYesNo("Are you sure you wish to delete?  This will remove the server data if it is stored there as well.", "Library", async () => {
-                            if (is_using_kcpp_with_server_saving()) {
-                                await new Promise(resolve => promptForAdminPassword(resolve))
-                                let remoteEndpoint = await getRemoteDataEndpoint();
-                                await removeFileFromServer(remoteEndpoint, name)
+                            let deleted = await deleteLibraryEntryByMeta(metadata, "save")
+                            if (deleted) {
+                                showCharacterList(undefined, false, true)
                             }
-                            libraryChangesOccurred = true
-                            removeLibraryMetaByName(name)
-                            await indexeddb_save(getCharacterStorageKeyForName(name))
-                            updateCharacterListFromAll()
-                            showCharacterList(undefined, false, true)
                         })
                     }).button("Close", () => popupUtils.reset()).show();
                 }
                 else if (itemType === "Document") {
                     let contents = document.createElement("span");
                     contents = createDetailsContent(name);
-                    let charData = await getCharacterData(name), { extractedText } = charData;
+                    let charData = await getCharacterData(name)
+                    if (!doesObjectHaveKeys(charData)) {
+                        waitingToast.hide()
+                        handleError(`Could not open document: ${name}`)
+                        return
+                    }
+                    let { extractedText } = charData;
                     createSection(contents, "Has text been extracted?", !!extractedText ? "True" : "False");
                     let favoriteLabel = isCharacterFavorite(name) ? "Unfavorite" : "Favorite"
 
@@ -3319,7 +3435,13 @@ let showCharacterList = async (event = undefined, serverLoad = false, isReturn =
                         popupUtils.reset()
                         waitingToast.setText(`Extracting text to add to TextDB`)
                         waitingToast.show()
-                        let charData = await getCharacterData(name), { extractedText } = charData;
+                        let charData = await getCharacterData(name)
+                        if (!doesObjectHaveKeys(charData) || charData?.data === undefined) {
+                            waitingToast.hide()
+                            handleError(`Could not read document payload: ${name}`)
+                            return
+                        }
+                        let { extractedText } = charData;
                         if (extractedText !== undefined) {
                             replaceDocumentFromTextDB(name, extractedText)
                         }
@@ -3347,17 +3469,10 @@ let showCharacterList = async (event = undefined, serverLoad = false, isReturn =
                     }).button("Delete document", async () => {
                         popupUtils.reset()
                         msgboxYesNo("Are you sure you wish to delete?  This will remove the server data if it is stored there as well.", "Library", async () => {
-                            if (is_using_kcpp_with_server_saving())
-                            {
-                                await new Promise(resolve => promptForAdminPassword(resolve))
-                                let remoteEndpoint = await getRemoteDataEndpoint();
-                                await removeFileFromServer(remoteEndpoint, name)
+                            let deleted = await deleteLibraryEntryByMeta(metadata, "document")
+                            if (deleted) {
+                                showCharacterList(undefined, false, true)
                             }
-                            libraryChangesOccurred = true
-                            removeLibraryMetaByName(name)
-                            await indexeddb_save(getCharacterStorageKeyForName(name))
-                            updateCharacterListFromAll()
-                            showCharacterList(undefined, false, true)
                         })
                     }).button("Close", () => popupUtils.reset()).show();
                 }
@@ -3462,16 +3577,10 @@ let showCharacterList = async (event = undefined, serverLoad = false, isReturn =
                     .button("Delete scenario", async () => {
                         popupUtils.reset()
                         msgboxYesNo("Are you sure you wish to delete? This will remove the server data if it is stored there as well.", "Library", async () => {
-                            if (is_using_kcpp_with_server_saving()) {
-                                await new Promise(resolve => promptForAdminPassword(resolve))
-                                let remoteEndpoint = await getRemoteDataEndpoint()
-                                await removeFileFromServer(remoteEndpoint, name)
+                            let deleted = await deleteLibraryEntryByMeta(charMeta, "scenario")
+                            if (deleted) {
+                                showCharacterList(undefined, false, true)
                             }
-                            libraryChangesOccurred = true
-                            removeLibraryMetaByName(name)
-                            await indexeddb_save(getCharacterStorageKeyForName(name))
-                            updateCharacterListFromAll()
-                            showCharacterList(undefined, false, true)
                         })
                     })
                     .button("Close", () => popupUtils.reset()).show()
