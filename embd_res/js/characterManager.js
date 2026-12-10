@@ -866,6 +866,15 @@ let migrateRemoteLibraryEncryptionState = async ({ remoteEndpoint, previousEncry
         oldPassword = await promptForOldLibrarySavePassword(getMarkerPasswordHash(previousEncryptionMarker))
     }
 
+    // If old password matches, skip attempting to re-encrypt old data
+    if (oldPassword === nextPassword) {
+        return {
+            migrated: false,
+            migratedFileCount: 0,
+            nextMarker,
+        }
+    }
+
     let migratedFileCount = 0
     let failedFiles = []
 
@@ -936,6 +945,7 @@ let putRemoteDataFile = async (remoteEndpoint, bodyData) => {
         headers: getAuthHeaders()
     }).then(resp => resp.json())
     if (!!message?.success === false) {
+        console.error(message)
         throw new Error(message?.error || "Cannot save remote data")
     }
     return message
