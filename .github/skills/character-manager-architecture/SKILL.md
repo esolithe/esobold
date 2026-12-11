@@ -153,7 +153,7 @@ Use this skill before changing library behavior in these areas:
 - Why: prevents parallel import collisions overwriting each other.
 
 ### D27. Keep migration awaitability strict
-- Decision: saveKLiteSaveToIndexDB and saveKLiteScenarioToIndexDB return Promises; migration wrappers await them.
+- Decision: import/migration save helpers (`saveCharacterDataToIndexDB`, `saveDocumentToIndexDB`, `saveLorebookToIndexDB`, `saveKLiteSaveToIndexDB`, `saveKLiteScenarioToIndexDB`) return Promises; callers await them before marking completion.
 - Why: prevents false completion and race conditions.
 
 ### D28. Keep manager metadata compact (no inline thumbnail blobs)
@@ -181,6 +181,10 @@ Use this skill before changing library behavior in these areas:
 - Decision: `putAllCharacterManagerData` must stage thumbnails via `pruneThumbnailStoresDeep({ includeRemote: true })` before manager item uploads.
 - Why: prune/rebuild path is the known-correct convergence flow for block linkage and avoids historical block over-selection seen in direct sync-only pre-stage.
 
+### D34. Library thumbnail reads must be on-demand by block, not all-in-memory by hash
+- Decision: thumbnail rendering must resolve needed hashes to manifest block ids, read block payloads from IndexedDB on demand, and only hydrate missing blocks from server when required for visible items.
+- Why: retaining all thumbnails in a global hash->data cache causes unbounded RAM growth on large libraries and defeats paged thumbnail loading intent.
+
 ## User-Confirmed Policy Locks (2026-12-11)
 
 These are explicit user decisions and are defaults unless the user asks to change them:
@@ -206,6 +210,9 @@ These are explicit user decisions and are defaults unless the user asks to chang
 7. Thumbnail pre-stage strategy:
    - Full library sync must use prune/rebuild thumbnail pre-stage (`pruneThumbnailStoresDeep` with remote reconciliation) rather than direct sync-only staging, unless explicitly changed by user request.
 
+8. Thumbnail runtime memory strategy:
+   - Do not keep all thumbnail payloads in an always-growing in-memory hash cache; load thumbnail blocks on demand from IndexedDB and fetch missing blocks from server only when needed by visible items.
+
 ## Backend Contract Rules (Must Not Be Violated)
 
 1. /api/data/put is create-only for filename.
@@ -226,6 +233,7 @@ These are explicit user decisions and are defaults unless the user asks to chang
 6. Never perform a replacement remote write with /api/data/put unless the target filename has been removed first.
 7. Never store authoritative architecture/policy decisions only in memory files.
 8. Never switch full library sync thumbnail pre-stage back to direct sync-only flow without explicit user approval.
+9. Never reintroduce an unbounded global thumbnail hash->data cache for normal library rendering.
 
 ## Doubt Escalation Prompts (Ask User Before Changing Behavior)
 
@@ -246,6 +254,7 @@ If a requested change conflicts with the policy locks above, stop and ask for ex
 5. Verify no use of remoteSyncState for semantic truth decisions.
 6. Verify syntax diagnostics for touched files.
 7. If a durable behavior/policy changed, update this skill and the corresponding instruction file in the same change.
+8. Verify upload/import completion waits for save helper promises before clearing pending upload state.
 
 ## Fast Entry Points
 

@@ -6846,7 +6846,7 @@ Current version indicated by LITEVER below.
 			charData.name = originalCharacterName;
 			if (!!data)
 			{
-				bufferToBase64(data).then(async (b64) => {
+				return bufferToBase64(data).then(async (b64) => {
 					let b64Url = `data:image/png;base64,${b64}`
 					let dataUrl = await generateThumbnail(b64Url, [256, 256])
 					let thumbnailHash = undefined
@@ -6867,9 +6867,11 @@ Current version indicated by LITEVER below.
 						upsertCharacterMetadata({ id: characterId, name: charName, thumbnail: dataUrl, type: "Character" })
 					}
 					updateCharacterListFromAllDe();
+					return true;
 				}).catch((e) => {
 					releaseName();
 					console.error(e);
+					return false;
 				})
 			}
 			else
@@ -6879,18 +6881,21 @@ Current version indicated by LITEVER below.
 					name: charName,
 					data: charData
 				}
-				indexeddb_save(getCharacterStorageKey(characterId), JSON.stringify(dataToSave)).then(() => {
+				return indexeddb_save(getCharacterStorageKey(characterId), JSON.stringify(dataToSave)).then(() => {
 					upsertCharacterMetadata({ id: characterId, name: charName, type: "Character" })
 					updateCharacterListFromAllDe();
+					return true;
 				}).catch((e) => {
 					releaseName();
 					console.error(e);
+					return false;
 				})
 			}
 		}
 		catch (e)
 		{
 			console.error(e)
+			return Promise.resolve(false)
 		}
 	}
 
@@ -6898,7 +6903,7 @@ Current version indicated by LITEVER below.
 	{
 		try
 		{
-			bufferToBase64(data).then(async (b64) => {
+			return bufferToBase64(data).then(async (b64) => {
 				let b64Url = `data:${dataType};base64,${b64}`
 				let rawName = !!fileName ? fileName : "No document name";
 				let resolved = resolveCharacterNameAndId(rawName, "No document name");
@@ -6911,18 +6916,21 @@ Current version indicated by LITEVER below.
 					data: b64Url,
 					dataType: dataType
 				}
-				indexeddb_save(getCharacterStorageKey(characterId), JSON.stringify(dataToSave)).then(() => {
+				return indexeddb_save(getCharacterStorageKey(characterId), JSON.stringify(dataToSave)).then(() => {
 					upsertCharacterMetadata({ id: characterId, name: charName, type: "Document" })
 					updateCharacterListFromAllDe();
+					return true;
 				}).catch((e) => {
 					releaseName();
 					console.error(e);
+					return false;
 				})
 			})
 		}
 		catch (e)
 		{
 			console.error(e)
+			return Promise.resolve(false)
 		}
 	}
 
@@ -6938,12 +6946,14 @@ Current version indicated by LITEVER below.
 			data: data,
 			originalData: originalData
 		}
-		indexeddb_save(getCharacterStorageKey(characterId), JSON.stringify(dataToSave)).then(() => {
+		return indexeddb_save(getCharacterStorageKey(characterId), JSON.stringify(dataToSave)).then(() => {
 			upsertCharacterMetadata({ id: characterId, name: charName, type: "World Info" })
 			updateCharacterListFromAllDe();
+			return true;
 		}).catch((e) => {
 			releaseName();
 			console.error(e);
+			return false;
 		})
 	}
 
@@ -7119,6 +7129,14 @@ Current version indicated by LITEVER below.
 					}
 					var decoded = JSON.parse(b64_decode_unicode(b64buf));
 					console.log(decoded);
+					let savePromise = Promise.resolve(saveCharacterDataToIndexDB(data, decoded, filename))
+					if (!!decoded && typeof decoded === "object") {
+						Object.defineProperty(decoded, "__savePromise", {
+							value: savePromise,
+							enumerable: false,
+							configurable: true,
+						})
+					}
 					return decoded;
 				} catch (e) {
 					console.log("Error decoding b64 in image: " + e);
@@ -7148,7 +7166,14 @@ Current version indicated by LITEVER below.
 				}
 				var decoded = JSON.parse(b64_decode_unicode(b64buf));
 				console.log(decoded);
-				saveCharacterDataToIndexDB(data, decoded, filename)
+				let savePromise = Promise.resolve(saveCharacterDataToIndexDB(data, decoded, filename))
+				if (!!decoded && typeof decoded === "object") {
+					Object.defineProperty(decoded, "__savePromise", {
+						value: savePromise,
+						enumerable: false,
+						configurable: true,
+					})
+				}
 				return decoded;
 			} catch (e) {
 				console.log("Error decoding b64 in image: " + e);
@@ -7220,7 +7245,14 @@ Current version indicated by LITEVER below.
 						try {
 							var decoded = JSON.parse(readtxt);
 							console.log(decoded);
-							saveCharacterDataToIndexDB(data, decoded, filename)
+							let savePromise = Promise.resolve(saveCharacterDataToIndexDB(data, decoded, filename))
+							if (!!decoded && typeof decoded === "object") {
+								Object.defineProperty(decoded, "__savePromise", {
+									value: savePromise,
+									enumerable: false,
+									configurable: true,
+								})
+							}
 							return decoded;
 						} catch (e) {
 							console.log("Error decoding webp txt: " + e);

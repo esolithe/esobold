@@ -39,6 +39,7 @@ applyTo:
 3. Validate encrypted and unencrypted sync/load/delete paths after edits.
 4. If behavior/policy semantics change, update the in-repo skill/instruction files in the same change; do not rely on memory-only notes.
 5. For full library sync thumbnail staging, use prune/rebuild reconciliation flow (`pruneThumbnailStoresDeep` with remote reconciliation) unless the user explicitly requests a different strategy.
+6. For runtime thumbnail rendering, use on-demand block loading (manifest -> block -> hash) and avoid unbounded global in-memory thumbnail payload caches.
 
 ## Prohibited
 
@@ -47,3 +48,4 @@ applyTo:
 3. Silent best-effort partial sync behavior unless user explicitly requests it.
 4. Keeping authoritative architecture decisions only in transient memory notes without updating the in-repo skill/instruction set.
 5. Switching full library sync thumbnail pre-stage to direct sync-only mode without explicit user approval.
+6. Reintroducing always-growing hash->data thumbnail caches that keep the full library in browser memory during normal rendering.

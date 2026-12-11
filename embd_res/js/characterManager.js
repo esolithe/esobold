@@ -220,10 +220,18 @@ const LIBRARY_REMOTE_SYNC_STATE_INDEXDB_KEY = "libraryRemoteSyncState"
 const LIBRARY_PAGINATION_CHUNK_SIZE = 100
 const LIBRARY_PAGINATION_SCROLL_THRESHOLD = 0.8
 const LIBRARY_SYNC_CONCURRENCY_LIMIT = 3
+const LIBRARY_UPLOAD_CONCURRENCY_LIMIT = 3
 
 let thumbnailStoreManifestCache = undefined
-let thumbnailDataByHashCache = {}
 let pendingThumbnailStoreMigration = undefined
+let thumbnailRemoteAccessContext = {
+    endpoint: undefined,
+    password: "",
+    isEncrypted: false,
+    remoteBlockSavesByFilename: undefined,
+}
+let pendingThumbnailBlockHydrationById = {}
+let attemptedLocalThumbnailRegenerationHashes = new Set()
 
 let parseJsonSafe = (rawData, fallbackData) => {
     if (rawData === undefined || rawData === null || rawData === "") {
@@ -445,6 +453,39 @@ let getRemoteThumbnailBlockSavesByFilename = async () => {
     return savesByFilename
 }
 
+let setThumbnailRemoteAccessContext = ({ endpoint = undefined, password = "", isEncrypted = false } = {}) => {
+    thumbnailRemoteAccessContext = {
+        endpoint,
+        password: `${password || ""}`,
+        isEncrypted: !!isEncrypted,
+        remoteBlockSavesByFilename: undefined,
+    }
+    pendingThumbnailBlockHydrationById = {}
+}
+
+let clearThumbnailRemoteAccessContext = () => {
+    setThumbnailRemoteAccessContext({})
+    attemptedLocalThumbnailRegenerationHashes.clear()
+}
+
+let tryRegenerateLocalThumbnailStoresForHash = async (hash) => {
+    let normalizedHash = `${hash || ""}`.trim()
+    if (normalizedHash === "" || attemptedLocalThumbnailRegenerationHashes.has(normalizedHash)) {
+        return false
+    }
+    attemptedLocalThumbnailRegenerationHashes.add(normalizedHash)
+    await ensureLibraryThumbnailStores().catch((_e) => undefined)
+    let refreshedManifest = await loadThumbnailManifestFromIndexDB()
+    return !!refreshedManifest?.hashToBlock?.[normalizedHash]
+}
+
+let getRemoteThumbnailBlockSavesForContext = async () => {
+    if (thumbnailRemoteAccessContext.remoteBlockSavesByFilename === undefined) {
+        thumbnailRemoteAccessContext.remoteBlockSavesByFilename = await getRemoteThumbnailBlockSavesByFilename().catch((_e) => ({}))
+    }
+    return thumbnailRemoteAccessContext.remoteBlockSavesByFilename
+}
+
 let fetchRemoteDataByFilename = async (remoteEndpoint, filename) => {
     return fetch(`${remoteEndpoint}/api/data/get`, {
         method: "POST",
@@ -464,6 +505,74 @@ let parseRemoteThumbnailBlockPayload = async (payloadData, password, isPayloadEn
         decoded = await decrypt(password, payloadData, decryptLabel)
     }
     return normalizeThumbnailBlockPayload(parseJsonSafe(decoded, {}))
+}
+
+let hydrateThumbnailBlockFromServerOnDemand = async (blockId, hash = "") => {
+    let normalizedBlockId = `${blockId || ""}`.trim()
+    if (normalizedBlockId === "" || !is_using_kcpp_with_server_saving()) {
+        return false
+    }
+
+    if (!!pendingThumbnailBlockHydrationById[normalizedBlockId]) {
+        return pendingThumbnailBlockHydrationById[normalizedBlockId]
+    }
+
+    pendingThumbnailBlockHydrationById[normalizedBlockId] = (async () => {
+        let endpoint = thumbnailRemoteAccessContext.endpoint
+        if (!endpoint) {
+            endpoint = await getRemoteDataEndpoint().catch((_e) => undefined)
+            thumbnailRemoteAccessContext.endpoint = endpoint
+        }
+        if (!endpoint) {
+            return false
+        }
+
+        let filename = getThumbnailBlockRemoteFilename(normalizedBlockId)
+        let remoteBlockSavesByFilename = await getRemoteThumbnailBlockSavesForContext()
+        let remoteBlockMeta = remoteBlockSavesByFilename?.[filename]
+        let remotePayload = await fetchRemoteDataByFilename(endpoint, filename)
+        if (isEmptyDataApiPayload(remotePayload)) {
+            return false
+        }
+
+        let isPayloadEncrypted = isRemoteEncryptedFlag(remoteBlockMeta?.isEncrypted)
+        if (!remoteBlockMeta) {
+            isPayloadEncrypted = !!thumbnailRemoteAccessContext.isEncrypted
+        }
+        let password = `${thumbnailRemoteAccessContext.password || window?.lastUsedSavePassword || ""}`
+        if (isPayloadEncrypted && password.trim() === "") {
+            console.warn(`Cannot hydrate encrypted thumbnail block without a password: ${normalizedBlockId}`)
+            return false
+        }
+
+        let blockPayload = undefined
+        try {
+            blockPayload = await parseRemoteThumbnailBlockPayload(
+                remotePayload,
+                password,
+                isPayloadEncrypted,
+                `Decrypting thumbnail block ${normalizedBlockId}${hash ? ` (${hash.slice(0, 12)})` : ""}`
+            )
+        }
+        catch (e) {
+            console.error(`Could not decode remote thumbnail block ${normalizedBlockId}`, e)
+            return false
+        }
+
+        if (!blockPayload) {
+            return false
+        }
+
+        await saveThumbnailBlockToIndexDB(normalizedBlockId, blockPayload)
+        return true
+    })().catch((e) => {
+        console.error(`Could not hydrate thumbnail block ${normalizedBlockId}`, e)
+        return false
+    }).finally(() => {
+        delete pendingThumbnailBlockHydrationById[normalizedBlockId]
+    })
+
+    return pendingThumbnailBlockHydrationById[normalizedBlockId]
 }
 
 let computeThumbnailHash = async (thumbnailDataUrl) => {
@@ -523,7 +632,6 @@ let appendThumbnailEntriesToManifest = async (manifestLike, thumbnailEntries = [
         manifest.blockByteSize[blockId] = getSerializedObjectSize(payload)
         Object.keys(currentEntries).forEach(hash => {
             manifest.hashToBlock[hash] = blockId
-            thumbnailDataByHashCache[hash] = currentEntries[hash]
         })
         currentEntries = {}
     }
@@ -554,7 +662,6 @@ let registerThumbnailDataUrl = async (thumbnailDataUrl) => {
     if (!hash) {
         return undefined
     }
-    thumbnailDataByHashCache[hash] = normalizedValue
     if (manifest.hashToBlock[hash] === undefined) {
         await appendThumbnailEntriesToManifest(manifest, [{ hash, data: normalizedValue }])
     }
@@ -581,7 +688,6 @@ let ensureLibraryThumbnailStores = async () => {
             if (thumbnailData !== "") {
                 let hash = await computeThumbnailHash(thumbnailData)
                 if (!!hash) {
-                    thumbnailDataByHashCache[hash] = thumbnailData
                     if (`${meta?.thumbnailHash || ""}`.trim() !== hash) {
                         meta.thumbnailHash = hash
                         metadataChanged = true
@@ -634,11 +740,7 @@ let getCachedThumbnailForMeta = (meta) => {
     if (typeof meta?.thumbnail === "string" && meta.thumbnail.trim() !== "") {
         return meta.thumbnail
     }
-    let hash = `${meta?.thumbnailHash || ""}`.trim()
-    if (hash === "") {
-        return undefined
-    }
-    return thumbnailDataByHashCache[hash]
+    return undefined
 }
 
 let loadThumbnailForMeta = async (meta) => {
@@ -650,16 +752,48 @@ let loadThumbnailForMeta = async (meta) => {
     if (hash === "") {
         return undefined
     }
+
     let manifest = await loadThumbnailManifestFromIndexDB()
     let blockId = manifest.hashToBlock[hash]
     if (!blockId) {
+        let regenerated = await tryRegenerateLocalThumbnailStoresForHash(hash)
+        if (regenerated) {
+            manifest = await loadThumbnailManifestFromIndexDB()
+            blockId = manifest.hashToBlock[hash]
+        }
+    }
+    if (!blockId) {
         return undefined
     }
+
     let block = await loadThumbnailBlockFromIndexDB(blockId)
     if (!!block?.entries && typeof block.entries[hash] === "string" && block.entries[hash].trim() !== "") {
-        thumbnailDataByHashCache[hash] = block.entries[hash]
         return block.entries[hash]
     }
+
+    let didHydrateBlock = await hydrateThumbnailBlockFromServerOnDemand(blockId, hash)
+    if (!didHydrateBlock) {
+        let regenerated = await tryRegenerateLocalThumbnailStoresForHash(hash)
+        if (!regenerated) {
+            return undefined
+        }
+        manifest = await loadThumbnailManifestFromIndexDB()
+        blockId = manifest.hashToBlock[hash]
+        if (!blockId) {
+            return undefined
+        }
+        block = await loadThumbnailBlockFromIndexDB(blockId)
+        if (!!block?.entries && typeof block.entries[hash] === "string" && block.entries[hash].trim() !== "") {
+            return block.entries[hash]
+        }
+        return undefined
+    }
+
+    block = await loadThumbnailBlockFromIndexDB(blockId)
+    if (!!block?.entries && typeof block.entries[hash] === "string" && block.entries[hash].trim() !== "") {
+        return block.entries[hash]
+    }
+
     return undefined
 }
 
@@ -1122,23 +1256,36 @@ let syncThumbnailStoresToServer = async (password, isEncrypted) => {
     return syncReport
 }
 
+let hydrateThumbnailManifestFromServer = async (password, isEncrypted, explicitRemoteEndpoint = undefined) => {
+    if (!is_using_kcpp_with_server_saving()) {
+        return undefined
+    }
+
+    let remoteEndpoint = explicitRemoteEndpoint || thumbnailRemoteAccessContext.endpoint || await getRemoteDataEndpoint().catch((_e) => undefined)
+    if (!remoteEndpoint) {
+        return undefined
+    }
+
+    let manifestData = await fetchRemoteDataByFilename(remoteEndpoint, LIBRARY_THUMBNAIL_MANIFEST_REMOTE_FILENAME)
+    if (isEmptyDataApiPayload(manifestData)) {
+        return undefined
+    }
+
+    let parsedManifestData = isEncrypted
+        ? await decrypt(password, manifestData, "Decrypting thumbnail manifest")
+        : normalizeRemotePayloadString(manifestData)
+    let remoteManifest = normalizeThumbnailManifest(parseJsonSafe(parsedManifestData, {}))
+    remoteManifest.pendingBlockIds = []
+    await saveThumbnailManifestToIndexDB(remoteManifest)
+    return remoteManifest
+}
+
 let hydrateThumbnailStoresFromServer = async (password, isEncrypted) => {
     if (!is_using_kcpp_with_server_saving()) {
         return
     }
     let remoteEndpoint = await getRemoteDataEndpoint()
     let remoteBlockSavesByFilename = await getRemoteThumbnailBlockSavesByFilename().catch((_e) => ({}))
-    let manifestData = await fetch(`${remoteEndpoint}/api/data/get`, {
-        method: "POST",
-        headers: getAuthHeaders(),
-        body: JSON.stringify({ filename: LIBRARY_THUMBNAIL_MANIFEST_REMOTE_FILENAME })
-    }).then(resp => resp.json()).catch((_e) => {
-        return undefined
-    })
-
-    if (isEmptyDataApiPayload(manifestData)) {
-        return
-    }
 
     let hydrationReport = {
         downloadedBlockCount: 0,
@@ -1148,9 +1295,10 @@ let hydrateThumbnailStoresFromServer = async (password, isEncrypted) => {
     }
 
     try {
-        let parsedManifestData = isEncrypted ? await decrypt(password, manifestData, "Decrypting thumbnail manifest") : manifestData
-        let remoteManifest = normalizeThumbnailManifest(parseJsonSafe(parsedManifestData, {}))
-        remoteManifest.pendingBlockIds = []
+        let remoteManifest = await hydrateThumbnailManifestFromServer(password, isEncrypted, remoteEndpoint)
+        if (!remoteManifest) {
+            return hydrationReport
+        }
 
         for (let i = 0; i < remoteManifest.blockOrder.length; i++) {
             let blockId = remoteManifest.blockOrder[i]
@@ -1195,7 +1343,6 @@ let hydrateThumbnailStoresFromServer = async (password, isEncrypted) => {
                 hydrationReport.failedBlockIds.push(blockId)
             }
         }
-        await saveThumbnailManifestToIndexDB(remoteManifest)
     }
     catch (e) {
         console.error("Could not hydrate thumbnail stores from server", e)
@@ -1212,7 +1359,7 @@ let hydrateThumbnailStoresFromServer = async (password, isEncrypted) => {
 
 let rebuildThumbnailStoresFromEntries = async (entriesByHash, maxBlockBytes) => {
     let normalizedMaxBlockBytes = Number(maxBlockBytes) > 0 ? Number(maxBlockBytes) : LIBRARY_THUMBNAIL_BLOCK_MAX_BYTES
-    thumbnailDataByHashCache = {}
+    attemptedLocalThumbnailRegenerationHashes.clear()
     let baseManifest = createDefaultThumbnailManifest()
     baseManifest.maxBlockBytes = normalizedMaxBlockBytes
     await saveThumbnailManifestToIndexDB(baseManifest)
@@ -1585,6 +1732,7 @@ window.promptForSavePassword = promptForSavePassword
 
 let loadAllCharacterManagerData = () => {
     popupUtils.reset();
+    clearThumbnailRemoteAccessContext()
     return new Promise(resolve => {
         validateRemoteDataEndpoint().then(async () => {
             if (is_using_kcpp_with_server_saving()) {
@@ -1596,6 +1744,7 @@ let loadAllCharacterManagerData = () => {
                         waitingToast.setText(`Receiving data ${name}`)
                         waitingToast.show()
                         let remoteEndpoint = await getRemoteDataEndpoint();
+                        setThumbnailRemoteAccessContext({ endpoint: remoteEndpoint, password, isEncrypted })
                         let saveData = await fetch(`${remoteEndpoint}/api/data/get`, {
                             method: "POST",
                             headers: getAuthHeaders(),
@@ -1624,7 +1773,7 @@ let loadAllCharacterManagerData = () => {
                             }
                         }
 
-                        await hydrateThumbnailStoresFromServer(password, isEncrypted)
+                        await hydrateThumbnailManifestFromServer(password, isEncrypted, remoteEndpoint)
 
                         allCharacterNames.push(...managerStoredData)
                         allCharacterNames = allCharacterNames.map(meta => {
@@ -1644,6 +1793,7 @@ let loadAllCharacterManagerData = () => {
                 })
             }
             else {
+                clearThumbnailRemoteAccessContext()
                 await ensureLibraryThumbnailStores()
                 updateCharacterListFromAll()
                 waitingToast.hide()
@@ -1651,6 +1801,7 @@ let loadAllCharacterManagerData = () => {
             }
         }).catch(e => {
             console.error(e)
+            clearThumbnailRemoteAccessContext()
             waitingToast.hide()
             resolve()
         })
@@ -2032,7 +2183,150 @@ let cleanupAllCharacterList = async () => {
     }))
 }
 
-let managerUploadHandler = function (result, waitingText = undefined) {
+const LIBRARY_UPLOAD_READ_POLICY_BY_EXTENSION = Object.freeze({
+    ".png": { readText: false, readArrayBuffer: true, readDataUrl: false },
+    ".webp": { readText: false, readArrayBuffer: true, readDataUrl: false },
+    ".txt": { readText: false, readArrayBuffer: true, readDataUrl: false },
+    ".pdf": { readText: false, readArrayBuffer: true, readDataUrl: false },
+    ".json": { readText: true, readArrayBuffer: false, readDataUrl: false },
+})
+
+const LIBRARY_UPLOAD_DEFAULT_READ_POLICY = Object.freeze({ readText: true, readArrayBuffer: false, readDataUrl: false })
+
+let parseUploadFileNameAndExtension = (fileLike) => {
+    let fileNameWithExt = `${fileLike?.name || ""}`
+    let extPos = fileNameWithExt.lastIndexOf(".")
+    if (extPos <= 0) {
+        return {
+            fileName: fileNameWithExt,
+            ext: "",
+        }
+    }
+    return {
+        fileName: fileNameWithExt.substring(0, extPos),
+        ext: fileNameWithExt.substring(extPos).toLowerCase(),
+    }
+}
+
+let resolveLibraryUploadReadPolicy = (extension, readPolicyByExtension = LIBRARY_UPLOAD_READ_POLICY_BY_EXTENSION) => {
+    let normalizedExt = `${extension || ""}`.toLowerCase()
+    return Object.assign({}, LIBRARY_UPLOAD_DEFAULT_READ_POLICY, readPolicyByExtension?.[normalizedExt] || {})
+}
+
+let readFileWithReaderMode = (file, readMode) => {
+    return new Promise((resolve, reject) => {
+        let reader = new FileReader()
+        let cleanupReader = () => {
+            if (!reader) {
+                return
+            }
+            reader.onload = null
+            reader.onerror = null
+            reader.onabort = null
+            try {
+                reader.abort()
+            }
+            catch (_e) {
+            }
+            reader = undefined
+        }
+        reader.onload = () => {
+            let result = reader?.result
+            cleanupReader()
+            resolve(result)
+        }
+        reader.onerror = () => {
+            let err = reader?.error || new Error("Could not read local file")
+            cleanupReader()
+            reject(err)
+        }
+        reader.onabort = () => {
+            cleanupReader()
+            reject(new Error("File read aborted"))
+        }
+
+        if (readMode === "arrayBuffer") {
+            reader.readAsArrayBuffer(file)
+            return
+        }
+        if (readMode === "dataUrl") {
+            reader.readAsDataURL(file)
+            return
+        }
+        reader.readAsText(file)
+    })
+}
+
+let buildUploadReadResult = async (file, readPolicy) => {
+    let { fileName, ext } = parseUploadFileNameAndExtension(file)
+    let result = {
+        file,
+        fileName,
+        ext,
+        plaintext: undefined,
+        dataArr: undefined,
+        content: undefined,
+    }
+
+    if (!!readPolicy.readText) {
+        result.plaintext = await readFileWithReaderMode(file, "text")
+    }
+    if (!!readPolicy.readArrayBuffer) {
+        result.dataArr = await readFileWithReaderMode(file, "arrayBuffer")
+    }
+    if (!!readPolicy.readDataUrl) {
+        result.content = await readFileWithReaderMode(file, "dataUrl")
+    }
+
+    return result
+}
+
+let releaseUploadReadResult = (result) => {
+    if (!result || typeof result !== "object") {
+        return
+    }
+    result.plaintext = undefined
+    result.dataArr = undefined
+    result.content = undefined
+    result.file = undefined
+}
+
+let fileInputToFilesExtensionAware = async (files, fileCallback, options = {}) => {
+    let rows = [...(files || [])].filter(file => !!file)
+    if (rows.length === 0) {
+        return
+    }
+
+    let callback = typeof fileCallback === "function" ? fileCallback : () => {}
+    let readPolicyByExtension = options?.readPolicyByExtension || LIBRARY_UPLOAD_READ_POLICY_BY_EXTENSION
+    let concurrencyLimit = Math.max(1, Number(options?.concurrencyLimit) || LIBRARY_UPLOAD_CONCURRENCY_LIMIT)
+    let completedCount = 0
+
+    await runWithConcurrencyLimit(rows, concurrencyLimit, async (file, currentIndex, totalCount) => {
+        let result = undefined
+        try {
+            let readPolicy = resolveLibraryUploadReadPolicy(parseUploadFileNameAndExtension(file).ext, readPolicyByExtension)
+            result = await buildUploadReadResult(file, readPolicy)
+            await Promise.resolve(callback(result, { currentIndex, totalCount, completedCount }))
+        }
+        catch (e) {
+            console.error(e)
+            let { fileName } = parseUploadFileNameAndExtension(file)
+            handleError(`${fileName}: Failed to read import file`)
+        }
+        finally {
+            releaseUploadReadResult(result)
+            completedCount += 1
+        }
+    })
+}
+
+if (typeof window?.fileInputToFiles === "function" && !window?.libraryFileInputOverrideInstalled) {
+    window.libraryFileInputOverrideInstalled = true
+    window.fileInputToFiles = (files, fileCallback, options = {}) => fileInputToFilesExtensionAware(files, fileCallback, options)
+}
+
+let managerUploadHandler = async function (result, waitingText = undefined) {
     let { fileName, ext, plaintext, dataArr } = result;
     let normalizedExt = `${ext || ""}`.toLowerCase()
     waitingToast.setText(waitingText || `Loading data ${fileName}`)
@@ -2040,33 +2334,56 @@ let managerUploadHandler = function (result, waitingText = undefined) {
     try {
         if (normalizedExt === ".png") {
             let arr = new Uint8Array(dataArr)
-            let res = convertTavernPng(arr)
+            let res = convertTavernPng(arr, fileName)
             if (res === null) {
                 waitingToast.hide()
                 handleError(`${fileName}: PNG is not valid`)
+                return false
+            }
+            let didSavePng = true
+            if (typeof res?.__savePromise?.then === "function") {
+                didSavePng = await res.__savePromise
+            }
+            if (didSavePng === false) {
+                throw new Error("PNG save failed")
             }
         }
         else if (normalizedExt === ".webp") {
             let arr = new Uint8Array(dataArr)
-            let res = getTavernExifJSON(arr)
+            let res = getTavernExifJSON(arr, fileName)
             if (res === null) {
                 waitingToast.hide()
                 handleError(`${fileName}: WEBP is not valid`)
+                return false
+            }
+            let didSaveWebp = true
+            if (typeof res?.__savePromise?.then === "function") {
+                didSaveWebp = await res.__savePromise
+            }
+            if (didSaveWebp === false) {
+                throw new Error("WEBP save failed")
             }
         }
         else if (normalizedExt === ".txt") {
             let arr = new Uint8Array(dataArr)
-            saveDocumentToIndexDB(fileName, arr, "text/plain")
+            let didSaveDocument = await Promise.resolve(saveDocumentToIndexDB(fileName, arr, "text/plain"))
+            if (didSaveDocument === false) {
+                throw new Error("Text document save failed")
+            }
         }
         else if (normalizedExt === ".pdf") {
             let arr = new Uint8Array(dataArr)
-            saveDocumentToIndexDB(fileName, arr, "application/pdf")
+            let didSaveDocument = await Promise.resolve(saveDocumentToIndexDB(fileName, arr, "application/pdf"))
+            if (didSaveDocument === false) {
+                throw new Error("PDF document save failed")
+            }
         }
         else {
             let data = JSON.parse(plaintext);
+            let originalJson = data
             if (is_kai_json(data) && !data?.scenarioVersion) {
                 // Handle as a regular KLite save
-                saveKLiteSaveToIndexDB(fileName, data)
+                await Promise.resolve(saveKLiteSaveToIndexDB(fileName, data))
             }
             else {
                 let wiToAdd = data, has_tav_wi_check = has_tavern_wi_check(wiToAdd), wiName = fileName;
@@ -2081,7 +2398,10 @@ let managerUploadHandler = function (result, waitingText = undefined) {
                     }
                 }
                 if (checkForIfCharData(data)) {
-                    saveCharacterDataToIndexDB(undefined, data, fileName)
+                    let didSaveCharacter = await Promise.resolve(saveCharacterDataToIndexDB(undefined, data, fileName))
+                    if (didSaveCharacter === false) {
+                        throw new Error("Character save failed")
+                    }
                 }
                 else {
                     if (has_tav_wi_check) {
@@ -2110,16 +2430,21 @@ let managerUploadHandler = function (result, waitingText = undefined) {
                     if (Array.isArray(wiToAdd)) {
                         wiToAdd = wiToAdd.filter(wi => wi?.key !== undefined)
                         if (wiToAdd.length > 0) {
-                            saveLorebookToIndexDB(wiName, wiToAdd, JSON.parse(plaintext))
+                            let didSaveLorebook = await Promise.resolve(saveLorebookToIndexDB(wiName, wiToAdd, originalJson))
+                            if (didSaveLorebook === false) {
+                                throw new Error("Lorebook save failed")
+                            }
                         }
                     }
                     else {
                         waitingToast.hide()
                         handleError(`${fileName}: JSON does not contain WI or lorebook`)
+                        return false
                     }
                 }
             }
         }
+        return true
     }
     catch (e) {
         waitingToast.hide()
@@ -2130,6 +2455,7 @@ let managerUploadHandler = function (result, waitingText = undefined) {
         else {
             handleError(`${fileName}: Failed to import file`)
         }
+        return false
     }
 }
 
@@ -2849,7 +3175,7 @@ let showCharacterList = async (event = undefined, serverLoad = false, isReturn =
 
         picker.accept = Array.isArray(allowedTypes) ? allowedTypes.join(",") : `${allowedTypes || ""}`
         picker.multiple = !!multiple ? true : undefined
-        picker.onchange = function (event) {
+        picker.onchange = async function (event) {
             let input = event.target
             let validFiles = [...(input?.files || [])].filter(file => file != null && file.name && file.name !== "")
             picker.value = ""
@@ -2862,20 +3188,18 @@ let showCharacterList = async (event = undefined, serverLoad = false, isReturn =
             }
 
             window.pending_library_upload = true
-            let remaining = validFiles.length
-            fileInputToFiles(validFiles, (result) => {
-                try {
-                    fileHandler(result)
+            try {
+                await fileInputToFilesExtensionAware(validFiles, async (result, progress) => {
+                    await Promise.resolve(fileHandler(result, progress))
+                }, {
+                    concurrencyLimit: LIBRARY_UPLOAD_CONCURRENCY_LIMIT,
+                })
+            }
+            finally {
+                if (typeof onComplete === "function") {
+                    onComplete()
                 }
-                finally {
-                    remaining -= 1
-                    if (remaining <= 0) {
-                        if (typeof onComplete === "function") {
-                            onComplete()
-                        }
-                    }
-                }
-            })
+            }
         }
         picker.click()
     }
@@ -2883,9 +3207,10 @@ let showCharacterList = async (event = undefined, serverLoad = false, isReturn =
     // Open file upload dialog, mark a change, then return to the Library
     let openUploadDialog = () => {
         popupUtils.reset()
-        promptUserForLocalFilesWithCompletion((result) => {
+        promptUserForLocalFilesWithCompletion(async (result, progress) => {
             libraryChangesOccurred = true
-            managerUploadHandler(result)
+            let waitingText = `Saving library item ${result.fileName} (${progress.currentIndex + 1}/${progress.totalCount})`
+            await managerUploadHandler(result, waitingText)
         }, [".png", ".webp", ".json", ".txt", ".pdf"], true, () => {
             window.pending_library_upload = false
             waitForLibraryAndShow()
@@ -2895,13 +3220,13 @@ let showCharacterList = async (event = undefined, serverLoad = false, isReturn =
     // Open file upload dialog restricted to JSON scenario files
     let openScenarioUploadDialog = () => {
         popupUtils.reset()
-        promptUserForLocalFilesWithCompletion((result) => {
+        promptUserForLocalFilesWithCompletion(async (result) => {
             let { fileName, plaintext } = result
             try {
                 let data = JSON.parse(plaintext)
                 if (is_kai_json(data)) {
                     libraryChangesOccurred = true
-                    saveKLiteScenarioToIndexDB(fileName, data)
+                    await Promise.resolve(saveKLiteScenarioToIndexDB(fileName, data))
                 } else {
                     handleError(`${fileName}: File is not a valid scenario save`)
                 }
@@ -3692,7 +4017,7 @@ let showCharacterList = async (event = undefined, serverLoad = false, isReturn =
             waitingToast.show()
             let thumbnailManifest = await loadThumbnailManifestFromIndexDB()
             await Promise.all((thumbnailManifest.blockOrder || []).map(blockId => indexeddb_save(getThumbnailBlockIndexDBKey(blockId))))
-            thumbnailDataByHashCache = {}
+            clearThumbnailRemoteAccessContext()
             await saveThumbnailManifestToIndexDB(createDefaultThumbnailManifest())
             await Promise.all(allCharacterNames.map(elem => indexeddb_save(`character_${elem.id || normalizeLibraryStorageName(elem.name)}`)))
             allCharacterNames = []
@@ -3927,17 +4252,14 @@ let showCharacterList = async (event = undefined, serverLoad = false, isReturn =
                 popupUtils.reset()
                 libraryChangesOccurred = true
                 window.pending_library_upload = true
-                let remaining = validFiles.length, totalProcessed = 0;
-                fileInputToFiles(validFiles, (result) => {
-                    let { fileName } = result;
-                    let waitingText = `Saving library item ${fileName} (${totalProcessed + 1}/${validFiles.length})`
-                    managerUploadHandler(result, waitingText)
-                    remaining -= 1
-                    totalProcessed += 1
-                    if (remaining <= 0) {
-                        window.pending_library_upload = false
-                        waitForLibraryAndShow()
-                    }
+                fileInputToFilesExtensionAware(validFiles, async (result, progress) => {
+                    let waitingText = `Saving library item ${result.fileName} (${progress.currentIndex + 1}/${progress.totalCount})`
+                    await managerUploadHandler(result, waitingText)
+                }, {
+                    concurrencyLimit: LIBRARY_UPLOAD_CONCURRENCY_LIMIT,
+                }).finally(() => {
+                    window.pending_library_upload = false
+                    waitForLibraryAndShow()
                 })
             }
             else {
