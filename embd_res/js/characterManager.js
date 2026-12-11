@@ -929,7 +929,7 @@ let migrateRemoteLibraryEncryptionState = async ({ remoteEndpoint, nextPassword,
                 ? await encrypt(nextPassword, plaintextPayload, `Encrypting migrated remote save: ${filename}`)
                 : plaintextPayload
 
-            await putRemoteDataFile(remoteEndpoint, {
+            await upsertRemoteManagerDataFile(remoteEndpoint, {
                 filename,
                 data: nextPayload,
                 type: `${saveMeta?.typeName || "Manager"}`,
@@ -966,6 +966,23 @@ let deleteRemoteFileByFilename = async (remoteEndpoint, filename) => {
     })
 }
 
+let removeRemoteFileIfPresent = async (remoteEndpoint, filename) => {
+    let normalizedFilename = `${filename || ""}`.trim()
+    if (normalizedFilename === "") {
+        throw new Error("Missing remote filename")
+    }
+
+    try {
+        await removeFileFromServer(remoteEndpoint, normalizedFilename, true)
+    }
+    catch (e) {
+        let text = `${e || ""}`.toLowerCase()
+        if (!(text.includes("does not exists") || text.includes("does not exist"))) {
+            throw e
+        }
+    }
+}
+
 let putRemoteDataFile = async (remoteEndpoint, bodyData) => {
     let message = await fetch(`${remoteEndpoint}/api/data/put`, {
         method: "POST",
@@ -985,15 +1002,7 @@ let upsertRemoteManagerDataFile = async (remoteEndpoint, bodyData) => {
         throw new Error("Missing remote filename")
     }
 
-    try {
-        await removeFileFromServer(remoteEndpoint, filename, true)
-    }
-    catch (e) {
-        let text = `${e || ""}`.toLowerCase()
-        if (!(text.includes("does not exists") || text.includes("does not exist"))) {
-            throw e
-        }
-    }
+    await removeRemoteFileIfPresent(remoteEndpoint, filename)
 
     return putRemoteDataFile(remoteEndpoint, bodyData)
 }
@@ -1047,6 +1056,7 @@ let syncThumbnailStoresToServer = async (password, isEncrypted) => {
 
         let didUploadBlock = false
         try {
+            await removeRemoteFileIfPresent(remoteEndpoint, filename)
             await putRemoteDataFile(remoteEndpoint, Object.assign({}, bodyData, {
                 type: LIBRARY_THUMBNAIL_BLOCK_TYPE_NAME,
             }))
@@ -1054,6 +1064,7 @@ let syncThumbnailStoresToServer = async (password, isEncrypted) => {
         }
         catch (thumbnailTypeError) {
             try {
+                await removeRemoteFileIfPresent(remoteEndpoint, filename)
                 await putRemoteDataFile(remoteEndpoint, Object.assign({}, bodyData, {
                     type: "Manager",
                 }))
@@ -1094,7 +1105,7 @@ let syncThumbnailStoresToServer = async (password, isEncrypted) => {
         manifestPayload = await encrypt(password, manifestPayload, "Encrypting thumbnail manifest")
     }
 
-    await putRemoteDataFile(remoteEndpoint, {
+    await upsertRemoteManagerDataFile(remoteEndpoint, {
         filename: LIBRARY_THUMBNAIL_MANIFEST_REMOTE_FILENAME,
         data: manifestPayload,
         type: "Manager",
@@ -1472,11 +1483,6 @@ let putAllCharacterManagerData = () => {
                                 return
                             }
 
-                            if (remoteFileExists) {
-                                await deleteRemoteFileByFilename(remoteEndpoint, remoteFilename)
-                                remoteManagerNames.delete(remoteFilename)
-                            }
-
                             let encodedData = plainData
                             if (isEncrypted) {
                                 encodedData = await encrypt(password, plainData, `Encrypting library item ${name} (${currentIndex + 1}/${totalCount})`)
@@ -1490,7 +1496,7 @@ let putAllCharacterManagerData = () => {
                                 type: "Manager",
                                 thumbnail: null
                             }
-                            await putRemoteDataFile(remoteEndpoint, bodyData)
+                            await upsertRemoteManagerDataFile(remoteEndpoint, bodyData)
                             remoteSyncState.itemHashes[remoteFilename] = plainDataHash
                             remoteManagerNames.add(remoteFilename)
                             data = undefined
@@ -1506,10 +1512,6 @@ let putAllCharacterManagerData = () => {
                         let metadataHash = await computeThumbnailHash(data)
                         let shouldUploadMetadata = shouldForceResync || remoteSyncState.metadataHash !== metadataHash || !remoteManagerNames.has(name)
                         if (shouldUploadMetadata) {
-                            if (remoteManagerNames.has(name)) {
-                                await deleteRemoteFileByFilename(remoteEndpoint, name)
-                                remoteManagerNames.delete(name)
-                            }
                             if (isEncrypted) {
                                 data = await encrypt(password, data, "Encrypting library metadata")
                             }
@@ -1521,7 +1523,7 @@ let putAllCharacterManagerData = () => {
                                 type: "Manager",
                                 thumbnail: null
                             }
-                            await putRemoteDataFile(remoteEndpoint, bodyData)
+                            await upsertRemoteManagerDataFile(remoteEndpoint, bodyData)
                             remoteSyncState.metadataHash = metadataHash
                             remoteManagerNames.add(name)
                         }

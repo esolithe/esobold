@@ -37,9 +37,11 @@ applyTo:
 1. Read and apply .github/skills/character-manager-architecture/SKILL.md before making behavior changes.
 2. If any architecture decision is ambiguous, ask the user explicit prompt questions before changing behavior.
 3. Validate encrypted and unencrypted sync/load/delete paths after edits.
+4. If behavior/policy semantics change, update the in-repo skill/instruction files in the same change; do not rely on memory-only notes.
 
 ## Prohibited
 
 1. Reintroducing local marker-based truth for remote encryption state.
 2. Assuming /api/data/put performs overwrite.
 3. Silent best-effort partial sync behavior unless user explicitly requests it.
+4. Keeping authoritative architecture decisions only in transient memory notes without updating the in-repo skill/instruction set.

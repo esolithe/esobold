@@ -168,6 +168,15 @@ Use this skill before changing library behavior in these areas:
 - Decision: isLibraryLoadingPending combines upload/encrypt/waiting state before reopening library.
 - Why: prevents user actions against half-finished state transitions.
 
+### D31. All replacement writes must be explicit delete-then-put
+- Decision: any flow that replaces existing remote content must remove the target filename first, then call /api/data/put.
+- Why: backend PUT is create-only and will fail with "already exists" without pre-delete.
+- Required coverage: manager item writes, allCharacterMetadata writes, migration rewrites, thumbnail block writes (including type fallback attempts), thumbnail manifest writes, and server save submit flow.
+
+### D32. Persistent architecture decisions must live in repo skill/instruction files
+- Decision: long-lived architecture and policy decisions must be recorded in this skill and, when enforceable, in matching instruction files.
+- Why: chat/session/repo memory systems are supplemental and non-authoritative; in-repo policy must remain durable and reviewable.
+
 ## User-Confirmed Policy Locks (2026-12-11)
 
 These are explicit user decisions and are defaults unless the user asks to change them:
@@ -183,6 +192,12 @@ These are explicit user decisions and are defaults unless the user asks to chang
 
 4. Metadata load decrypt policy:
    - Keep user-selected decrypt mode only (no auto-detect fallback attempts).
+
+5. Replacement write semantics:
+   - Every remote replacement path must use explicit delete-then-put, including thumbnail type fallback attempts.
+
+6. Persistence of architecture rules:
+   - Persistent architecture rules and policy locks must be captured in this skill/instruction set, not only in transient memory notes.
 
 ## Backend Contract Rules (Must Not Be Violated)
 
@@ -201,6 +216,8 @@ These are explicit user decisions and are defaults unless the user asks to chang
 3. Never bypass promptForAdminPassword on remote mutate operations.
 4. Never silently swallow write failures in full library sync.
 5. Never mix thumbnail inline blobs into manager metadata payload when thumbnailHash is available.
+6. Never perform a replacement remote write with /api/data/put unless the target filename has been removed first.
+7. Never store authoritative architecture/policy decisions only in memory files.
 
 ## Doubt Escalation Prompts (Ask User Before Changing Behavior)
 
@@ -220,6 +237,7 @@ If a requested change conflicts with the policy locks above, stop and ask for ex
 4. Verify thumbnail manifest/block references remain consistent after sync and prune.
 5. Verify no use of remoteSyncState for semantic truth decisions.
 6. Verify syntax diagnostics for touched files.
+7. If a durable behavior/policy changed, update this skill and the corresponding instruction file in the same change.
 
 ## Fast Entry Points
 

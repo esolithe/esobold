@@ -385,18 +385,30 @@ submitSaveToDB.onclick = async () => {
         lastFileData = ""
         lastThumbnailData = null
         let remoteEndpoint = await getRemoteDataEndpoint();
-        fetch(`${remoteEndpoint}/api/data/put`, {
-            method: "POST",
-            body: JSON.stringify(bodyData),
-            headers: getAuthHeaders()
-        })
-            .then(resp => resp.json())
-            .then(message => {
-                handleResponse(message)
-            })
-            .catch(e => {
-                handleError(e)
-            })
+        try {
+            let deleteMessage = await fetch(`${remoteEndpoint}/api/data/delete`, {
+                method: "POST",
+                body: JSON.stringify({ filename: bodyData.filename }),
+                headers: getAuthHeaders()
+            }).then(resp => resp.json())
+
+            if (!!deleteMessage?.success === false) {
+                let deleteErrorText = `${deleteMessage?.error || ""}`.toLowerCase()
+                if (!(deleteErrorText.includes("does not exists") || deleteErrorText.includes("does not exist"))) {
+                    throw new Error(deleteMessage?.error || `Could not delete ${bodyData.filename} before upload`)
+                }
+            }
+
+            let putMessage = await fetch(`${remoteEndpoint}/api/data/put`, {
+                method: "POST",
+                body: JSON.stringify(bodyData),
+                headers: getAuthHeaders()
+            }).then(resp => resp.json())
+            handleResponse(putMessage)
+        }
+        catch (e) {
+            handleError(e)
+        }
     }
 }
 
