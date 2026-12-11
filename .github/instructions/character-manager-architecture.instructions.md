@@ -29,7 +29,7 @@ applyTo:
 ## Required Encryption Rules
 
 1. Operation-level encryption mode must follow current user password input.
-2. Migration decisions must be based on actual remote payload state and decryptability checks.
+2. Migration decisions must be based on actual remote payload state plus explicit user-provided password-change intent; do not auto-probe decrypt encrypted payloads for encrypted-to-encrypted sync.
 3. Keep encrypt/decrypt compatibility across envelope versions unless explicitly dropping support.
 
 ## Required Workflow
