@@ -1402,7 +1402,11 @@ let putAllCharacterManagerData = () => {
             promptForSavePassword(async (passwordData) => {
                 try {
                     let { password, isEncrypted } = passwordData
+                    waitingToast.setText("Preparing metadata")
+                    waitingToast.show()
                     await updateMetadata()
+                    waitingToast.setText("Preparing thumbnails")
+                    waitingToast.show()
                     await ensureLibraryThumbnailStores()
 
                     let managerMetadataPayload = await buildManagerMetadataPayload()
