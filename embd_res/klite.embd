@@ -6857,7 +6857,9 @@ Current version indicated by LITEVER below.
 						id: characterId,
 						name: charName,
 						data: charData,
-						image: b64Url
+						image: b64Url,
+						thumbnail: dataUrl,
+						thumbnailHash: thumbnailHash
 					}
 					await indexeddb_save(getCharacterStorageKey(characterId), JSON.stringify(dataToSave))
 					if (!!thumbnailHash) {

@@ -786,6 +786,37 @@ let loadThumbnailForMeta = async (meta) => {
         if (!!block?.entries && typeof block.entries[hash] === "string" && block.entries[hash].trim() !== "") {
             return block.entries[hash]
         }
+        
+        // Load full data and regenerate thumbnails if missing
+        waitingToast.setText(`Thumbnail for ${meta.name} is not saved, regenerating...`)
+        waitingToast.show()
+        let data = await getCharacterData(meta.id)
+        if (!!data?.image) {
+            let dataUrl = !!data?.thumbnail ? data?.thumbnail : await generateThumbnail(data.image, [256, 256])
+            let thumbnailHash = undefined
+            if (typeof window?.registerThumbnailDataUrl === "function") {
+                thumbnailHash = await window.registerThumbnailDataUrl(dataUrl)
+            }
+            let dataToSave = {
+                id: characterId,
+                name: charName,
+                data: charData,
+                image: b64Url,
+                thumbnail: dataUrl,
+                thumbnailHash: thumbnailHash
+            }
+            await indexeddb_save(getCharacterStorageKey(characterId), JSON.stringify(dataToSave))
+            if (!!thumbnailHash) {
+                upsertCharacterMetadata({ id: characterId, name: charName, thumbnailHash: thumbnailHash, type: "Character" })
+            }
+            else {
+                upsertCharacterMetadata({ id: characterId, name: charName, thumbnail: dataUrl, type: "Character" })
+            }
+            updateCharacterListFromAllDe();
+            libraryChangesOccurred = true;
+            waitingToast.hide();
+            return thumbnail;
+        }		
         return undefined
     }
 
