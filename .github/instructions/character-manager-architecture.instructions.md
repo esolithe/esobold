@@ -1,0 +1,45 @@
+---
+description: >
+  Enforce server-truth architecture and decision invariants for character
+  management across frontend manager flows, server-side saving utilities,
+  encryption wrappers, klite storage hooks, and KoboldCpp data API endpoints.
+applyTo:
+  - "embd_res/js/characterManager.js"
+  - "embd_res/js/serverSideSaving.js"
+  - "embd_res/js/encryptUtils.js"
+  - "embd_res/klite.embd"
+  - "koboldcpp.py"
+---
+
+# Character Manager Architecture Instruction
+
+## Required Source-Of-Truth Rules
+
+1. Treat server state as authoritative for remote data semantics.
+2. Treat local cache and sync-state hashes as optimization data only.
+3. Do not derive encryption semantics from local marker/cache state.
+
+## Required API Contract Rules
+
+1. Respect create-only semantics of /api/data/put.
+2. Use delete-then-put when overwrite semantics are needed.
+3. Keep delete behavior idempotent on missing remote files unless explicitly changed by user request.
+4. Preserve backend validation compatibility for type/group/isEncrypted fields.
+
+## Required Encryption Rules
+
+1. Operation-level encryption mode must follow current user password input.
+2. Migration decisions must be based on actual remote payload state and decryptability checks.
+3. Keep encrypt/decrypt compatibility across envelope versions unless explicitly dropping support.
+
+## Required Workflow
+
+1. Read and apply .github/skills/character-manager-architecture/SKILL.md before making behavior changes.
+2. If any architecture decision is ambiguous, ask the user explicit prompt questions before changing behavior.
+3. Validate encrypted and unencrypted sync/load/delete paths after edits.
+
+## Prohibited
+
+1. Reintroducing local marker-based truth for remote encryption state.
+2. Assuming /api/data/put performs overwrite.
+3. Silent best-effort partial sync behavior unless user explicitly requests it.

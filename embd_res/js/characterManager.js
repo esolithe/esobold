@@ -717,14 +717,12 @@ let buildManagerMetadataPayload = async () => {
 let normalizeRemoteSyncState = (stateLike = undefined) => {
     let normalized = Object.assign({
         version: 1,
-        encryptionMarker: "plain",
         metadataHash: "",
         itemHashes: {}
     }, stateLike || {})
     if (typeof normalized.itemHashes !== "object" || normalized.itemHashes === null) {
         normalized.itemHashes = {}
     }
-    normalized.encryptionMarker = `${normalized.encryptionMarker || "plain"}`
     normalized.metadataHash = `${normalized.metadataHash || ""}`
     return normalized
 }
@@ -792,18 +790,6 @@ let buildRemoteThumbnailBlockIdSet = (remoteBlockSavesByFilename = {}) => {
     return remoteBlockIds
 }
 
-let isEncryptedMarker = (encryptionMarker) => {
-    return `${encryptionMarker || ""}`.startsWith("enc_")
-}
-
-let getMarkerPasswordHash = (encryptionMarker) => {
-    let marker = `${encryptionMarker || ""}`
-    if (!isEncryptedMarker(marker)) {
-        return ""
-    }
-    return marker.substring("enc_".length)
-}
-
 let normalizeRemotePayloadString = (payloadData) => {
     if (typeof payloadData === "string") {
         return payloadData
@@ -816,7 +802,7 @@ let isRemoteEncryptedFlag = (valueLike) => {
     return valueLike === true || valueLike === 1 || normalized === "1" || normalized === "true"
 }
 
-let promptForOldLibrarySavePassword = async (expectedPasswordHash = "") => {
+let promptForOldLibrarySavePassword = async () => {
     let oldPassword = await new Promise(resolve => {
         inputBox("Current password", "Please input the previous save password to migrate server data:", "", "(Input Previous Save Password)", () => {
             let userinput = `${getInputBoxValue() || ""}`.trim()
@@ -830,14 +816,19 @@ let promptForOldLibrarySavePassword = async (expectedPasswordHash = "") => {
         throw new Error("Previous save password is required to migrate encrypted server data")
     }
 
-    if (`${expectedPasswordHash || ""}`.trim() !== "") {
-        let providedHash = await computeThumbnailHash(normalizedPassword)
-        if (`${providedHash || ""}` !== `${expectedPasswordHash || ""}`) {
-            throw new Error("Previous save password did not match existing encrypted server data")
-        }
-    }
-
     return normalizedPassword
+}
+
+let promptForOptionalPreviousLibrarySavePassword = async () => {
+    let oldPassword = await new Promise(resolve => {
+        inputBox("Previous password (optional)", "If you changed the save password, input the previous password to migrate encrypted server data. Leave blank to skip.", "", "(Input Previous Save Password)", () => {
+            let userinput = `${getInputBoxValue() || ""}`.trim()
+            resolve(userinput)
+        }, false, false, true)
+        document.getElementById("inputboxcontainerinput")?.focus()
+    })
+
+    return `${oldPassword || ""}`.trim()
 }
 
 let mergeServerSavesByFilename = (targetSavesByFilename, savesByKey, fallbackTypeName) => {
@@ -864,46 +855,60 @@ let listRemoteLibrarySavesForMigration = async () => {
     return savesByFilename
 }
 
-let migrateRemoteLibraryEncryptionState = async ({ remoteEndpoint, previousEncryptionMarker, nextPassword, nextIsEncrypted }) => {
-    let nextMarker = nextIsEncrypted ? `enc_${await computeThumbnailHash(nextPassword || "")}` : "plain"
-    if (`${previousEncryptionMarker || "plain"}` === nextMarker) {
-        return {
-            migrated: false,
-            migratedFileCount: 0,
-            nextMarker,
-        }
-    }
-
+let migrateRemoteLibraryEncryptionState = async ({ remoteEndpoint, nextPassword, nextIsEncrypted }) => {
     let remoteSavesByFilename = await listRemoteLibrarySavesForMigration()
     let saveDescriptors = Object.values(remoteSavesByFilename).filter(desc => `${desc?.filename || ""}`.trim() !== "")
     if (saveDescriptors.length === 0) {
         return {
             migrated: false,
             migratedFileCount: 0,
-            nextMarker,
         }
     }
 
-    let hasEncryptedRemoteData = saveDescriptors.some(desc => isRemoteEncryptedFlag(desc?.isEncrypted))
-    let oldPassword = ""
-    if (hasEncryptedRemoteData) {
-        oldPassword = await promptForOldLibrarySavePassword(getMarkerPasswordHash(previousEncryptionMarker))
+    let encryptedDescriptors = saveDescriptors.filter(desc => isRemoteEncryptedFlag(desc?.isEncrypted))
+    let plainDescriptors = saveDescriptors.filter(desc => !isRemoteEncryptedFlag(desc?.isEncrypted))
+    let hasEncryptedRemoteData = encryptedDescriptors.length > 0
+    let hasPlainRemoteData = encryptedDescriptors.length < saveDescriptors.length
+
+    let descriptorsToMigrate = []
+    let oldPassword = `${nextPassword || ""}`
+
+    if (hasEncryptedRemoteData && !nextIsEncrypted) {
+        oldPassword = await promptForOldLibrarySavePassword()
+        descriptorsToMigrate = encryptedDescriptors
     }
 
-    // If old password matches, skip attempting to re-encrypt old data
-    if (oldPassword === nextPassword) {
+    if (!hasEncryptedRemoteData && nextIsEncrypted && hasPlainRemoteData) {
+        descriptorsToMigrate = plainDescriptors
+    }
+
+    if (hasEncryptedRemoteData && nextIsEncrypted) {
+        if (hasPlainRemoteData) {
+            descriptorsToMigrate = plainDescriptors
+        }
+
+        let previousPassword = await promptForOptionalPreviousLibrarySavePassword()
+        let shouldReencryptExistingEncrypted = previousPassword !== "" && previousPassword !== `${nextPassword || ""}`
+        if (shouldReencryptExistingEncrypted) {
+            oldPassword = previousPassword
+            descriptorsToMigrate = saveDescriptors
+        }
+    }
+
+    let shouldMigrate = descriptorsToMigrate.length > 0
+
+    if (!shouldMigrate) {
         return {
             migrated: false,
             migratedFileCount: 0,
-            nextMarker,
         }
     }
 
     let migratedFileCount = 0
     let failedFiles = []
 
-    for (let i = 0; i < saveDescriptors.length; i++) {
-        let saveMeta = saveDescriptors[i]
+    for (let i = 0; i < descriptorsToMigrate.length; i++) {
+        let saveMeta = descriptorsToMigrate[i]
         let filename = `${saveMeta?.filename || ""}`.trim()
         if (filename === "") {
             continue
@@ -948,7 +953,6 @@ let migrateRemoteLibraryEncryptionState = async ({ remoteEndpoint, previousEncry
     return {
         migrated: true,
         migratedFileCount,
-        nextMarker,
     }
 }
 
@@ -1394,19 +1398,17 @@ let putAllCharacterManagerData = () => {
                     let compactMetadataById = new Map((managerMetadataPayload?.entries || []).map(meta => [`${meta?.id || meta?.name || ""}`, meta]))
                     let remoteEndpoint = await getRemoteDataEndpoint();
                     let remoteSyncState = await loadRemoteSyncState()
-                    let previousEncryptionMarker = `${remoteSyncState?.encryptionMarker || "plain"}`
-                    let encryptionMarker = isEncrypted ? `enc_${await computeThumbnailHash(password || "")}` : "plain"
-                    let shouldForceResync = previousEncryptionMarker !== encryptionMarker
+
+                    waitingToast.setText("Migrating save encryption mode")
+                    waitingToast.show()
+                    let migrationResult = await migrateRemoteLibraryEncryptionState({
+                        remoteEndpoint,
+                        nextPassword: password,
+                        nextIsEncrypted: isEncrypted,
+                    })
+                    let shouldForceResync = !!migrationResult?.migrated
 
                     if (shouldForceResync) {
-                        waitingToast.setText("Migrating save encryption mode")
-                        waitingToast.show()
-                        await migrateRemoteLibraryEncryptionState({
-                            remoteEndpoint,
-                            previousEncryptionMarker,
-                            nextPassword: password,
-                            nextIsEncrypted: isEncrypted,
-                        })
                         remoteSyncState.itemHashes = {}
                         remoteSyncState.metadataHash = ""
                     }
@@ -1528,8 +1530,6 @@ let putAllCharacterManagerData = () => {
                     catch (e) {
                         throw new Error(`Error sending manager data: ${e}`)
                     }
-
-                    remoteSyncState.encryptionMarker = encryptionMarker
                     await saveRemoteSyncState(remoteSyncState)
                 }
                 catch (e) {
@@ -2322,22 +2322,11 @@ let deleteLibraryEntryByMeta = async (metaLike, entryTypeName = "entry") => {
             }
 
             let remoteSyncState = await loadRemoteSyncState()
-            let encryptionMarker = `${remoteSyncState?.encryptionMarker || "plain"}`
-            let metadataMustBeEncrypted = isEncryptedMarker(encryptionMarker)
-            let savePassword = ""
-            if (metadataMustBeEncrypted) {
-                let savePasswordData = await new Promise(resolve => promptForSavePassword(resolve))
-                savePassword = `${savePasswordData?.password || ""}`.trim()
-                if (savePassword === "") {
-                    throw new Error("Save password is required to persist encrypted metadata")
-                }
-                let expectedHash = getMarkerPasswordHash(encryptionMarker)
-                if (`${expectedHash || ""}` !== "") {
-                    let providedHash = await computeThumbnailHash(savePassword)
-                    if (`${providedHash || ""}` !== `${expectedHash}`) {
-                        throw new Error("Save password is incorrect")
-                    }
-                }
+            let savePasswordData = await new Promise(resolve => promptForSavePassword(resolve))
+            let savePassword = `${savePasswordData?.password || ""}`.trim()
+            let metadataMustBeEncrypted = !!savePasswordData?.isEncrypted
+            if (metadataMustBeEncrypted && savePassword === "") {
+                throw new Error("Save password is required to persist encrypted metadata")
             }
 
             let managerMetadataPayload = await buildManagerMetadataPayloadForEntries(nextEntries)
