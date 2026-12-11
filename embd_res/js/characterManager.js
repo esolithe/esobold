@@ -2032,10 +2032,10 @@ let cleanupAllCharacterList = async () => {
     }))
 }
 
-let managerUploadHandler = function (result) {
+let managerUploadHandler = function (result, waitingText = undefined) {
     let { fileName, ext, plaintext, dataArr } = result;
     let normalizedExt = `${ext || ""}`.toLowerCase()
-    waitingToast.setText(`Loading data ${fileName}`)
+    waitingToast.setText(waitingText || `Loading data ${fileName}`)
     waitingToast.show()
     try {
         if (normalizedExt === ".png") {
@@ -3927,10 +3927,13 @@ let showCharacterList = async (event = undefined, serverLoad = false, isReturn =
                 popupUtils.reset()
                 libraryChangesOccurred = true
                 window.pending_library_upload = true
-                let remaining = validFiles.length
+                let remaining = validFiles.length, totalProcessed = 0;
                 fileInputToFiles(validFiles, (result) => {
-                    managerUploadHandler(result)
+                    let { fileName } = result;
+                    let waitingText = `Saving library item ${fileName} (${totalProcessed + 1}/${validFiles.length})`
+                    managerUploadHandler(result, waitingText)
                     remaining -= 1
+                    totalProcessed += 1
                     if (remaining <= 0) {
                         window.pending_library_upload = false
                         waitForLibraryAndShow()
