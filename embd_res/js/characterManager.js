@@ -803,7 +803,8 @@ let loadThumbnailForMeta = async (meta) => {
                 data: charData,
                 image: b64Url,
                 thumbnail: dataUrl,
-                thumbnailHash: thumbnailHash
+                thumbnailHash: thumbnailHash,
+                hasTriedFallbackThumbnailGen: true
             }
             await indexeddb_save(getCharacterStorageKey(characterId), JSON.stringify(dataToSave))
             if (!!thumbnailHash) {
@@ -2952,7 +2953,7 @@ let showQuickStartPopup = () => {
                 toggleQuickStartSelectionForRole(role, name)
                 showQuickStartPopup()
             })
-            if (!image && !!meta?.thumbnailHash) {
+            if (!image && (!!meta?.thumbnailHash || (meta?.thumbnailHash == undefined && !meta?.hasTriedFallbackThumbnailGen))) {
                 hydrateTileThumbnail(tile, meta).catch(e => {
                     console.error(e)
                 })
@@ -3576,7 +3577,7 @@ let showCharacterList = async (event = undefined, serverLoad = false, isReturn =
             matchedIndex += 1
             let image = getMetaThumbnailUrl(metadata)
             let charIcon = createIcon(name, image)
-            if (!image && !!metadata?.thumbnailHash) {
+            if (!image && (!!metadata?.thumbnailHash || (metadata?.thumbnailHash == undefined && !metadata?.hasTriedFallbackThumbnailGen))) {
                 hydrateTileThumbnail(charIcon, metadata).catch(e => {
                     console.error(e)
                 })
@@ -3875,7 +3876,7 @@ let showCharacterList = async (event = undefined, serverLoad = false, isReturn =
             let { name } = charMeta
             let image = getMetaThumbnailUrl(charMeta)
             let icon = createIcon(name, image)
-            if (!image && !!charMeta?.thumbnailHash) {
+            if (!image && (!!charMeta?.thumbnailHash || (charMeta?.thumbnailHash == undefined && !charMeta?.hasTriedFallbackThumbnailGen))) {
                 hydrateTileThumbnail(icon, charMeta).catch(e => {
                     console.error(e)
                 })
