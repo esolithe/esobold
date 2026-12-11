@@ -15,6 +15,7 @@ except Exception:
     pass
 import copy
 import ctypes
+import csv
 import multiprocessing
 import math
 import re
@@ -143,7 +144,7 @@ dry_seq_break_max = 128
 extra_images_max = 4 # for kontext/qwen img
 
 # global vars
-KcppVersion = "1.126.2"
+KcppVersion = "1.127"
 showdebug = True
 kcpp_instance = None #global running instance
 global_memory = {"tunnel_url": "", "restart_target":"", "input_to_exit":False, "load_complete":False, "restart_model": "", "currentConfig": None, "currentBaseConfig": None, "modelOverride": None, "currentModel": None, "last_active_timestamp":datetime.now(), "triggered_sleeping":False, "current_model":"initial_model", "base_config":"", "swapReqType": None, "loadedReqTypes": [], "autoswapmode": False, "autoswapSettings": {}, "fs": {"files": {}, "current_size_bytes": 0, "max_size_bytes": 0, "source_dir": "", "mode": "memory", "initialized": False}, "restart_override_base_config": "", "current_model_override": "", "OpenLumara": False}
@@ -475,7 +476,8 @@ class load_model_inputs(ctypes.Structure):
                 ("lazy_mode", ctypes.c_int),
                 ("moe_cache_mib", ctypes.c_int),
                 ("parallel_total_context", ctypes.c_int),
-                ("no_op_offload", ctypes.c_bool)]
+                ("no_op_offload", ctypes.c_bool),
+                ("model_shards", ctypes.c_char_p)]
 
 class generation_inputs(ctypes.Structure):
     _fields_ = [("seed", ctypes.c_int),
@@ -2288,6 +2290,24 @@ def auto_set_backend_cli():
     if not found_new_backend:
         print(f"Auto Selected Default Backend (flag={cpusupport})\n")
 
+def parse_model_shards(value):
+    # Config files can supply either a single CSV string or a list of strings.
+    if isinstance(value, str):
+        value = [value]
+    if not isinstance(value, list) or any(not isinstance(item, str) for item in value):
+        raise ValueError("--ple/--shard must contain GGUF file paths")
+    paths = []
+    for item in value:
+        if not item:
+            raise ValueError("--ple/--shard contains an empty path")
+        for path in next(csv.reader([item])):
+            if not path or '\x00' in path:
+                raise ValueError("--ple/--shard contains an empty or invalid path")
+            if path not in paths:
+                paths.append(path)
+    return paths
+
+
 def load_model(model_filename):
     global args, calulated_gpu_overhead, savestate_limit
     # Config files bypass argparse's choices/type checks.
@@ -2301,6 +2321,7 @@ def load_model(model_filename):
     inputs.lazy_mode = {"off": 0, "auto": 1, "on": 2}[args.lazy_mode]
     inputs.moe_cache_mib = args.moe_cache_mib
     inputs.model_filename = model_filename.encode("UTF-8")
+    inputs.model_shards = json.dumps(parse_model_shards(args.ple)).encode("UTF-8")
     inputs.max_context_length = maxctx #initial value to use for ctx, can be overwritten
     inputs.threads = args.threads
     inputs.low_vram = True if args.lowvram else False
@@ -2449,6 +2470,22 @@ def normalize_sampler_order(value):
     if any(isinstance(sampler, bool) or not isinstance(sampler, int) or sampler < 0 or sampler >= sampler_order_max for sampler in value):
         return None
     return list(value)
+
+def log_adapted_generation_inputs(genparams, inputs):
+    details = {}
+    for name, field_type in generation_inputs._fields_:
+        if field_type in (ctypes.c_int, ctypes.c_bool):
+            details[name] = getattr(inputs, name)
+        elif field_type == ctypes.c_float:
+            # Keep the log readable at single-precision accuracy.
+            details[name] = float(format(getattr(inputs, name), ".7g"))
+
+    # Streaming and disconnect handlers can update genparams during generation.
+    # Keep resolved settings first in case the log is truncated.
+    for name, value in genparams.copy().items():
+        details.setdefault(name, value)
+
+    utfprint("\nAdapted Input: " + json.dumps(truncate_long_json(details, 40000)), 0)
 
 def generate(genparams, stream_flag=False):
     global maxctx, args, currentusergenkey, totalgens, pendingabortkey
@@ -2705,6 +2742,8 @@ def generate(genparams, stream_flag=False):
         pendingabortkey = ""
         return {"text":"","status":-1,"stopreason":-1, "prompt_tokens":0, "completion_tokens": 0, "total_tokens": 0}
     else:
+        if args.debugmode >= 1 and not args.quiet:
+            log_adapted_generation_inputs(genparams, inputs)
         batch_request_id = -1
         if args.parallelrequests > 1:
             try:
@@ -3486,6 +3525,22 @@ def sd_generate(genparams):
     job_timestamp = datetime.now().strftime("%Y%m%d%H%M%S")
 
     payload = sd_build_gen_payload(genparams)
+
+    # developer knobs for measuring preview decoding strategies
+    # preview_on_demand=True is the old behavior, which switches the preview
+    # callback on and off in the middle of the generation.
+    # With it off, the callback config stays fixed and the other two flags pick
+    # where the work happens:
+    #   resize+encode on callback: clamp and base64 in step_callback; the
+    #                              consumer only copies gendata.preview
+    #   resize on callback       : clamp in step_callback; base64 in the consumer
+    #   neither                  : copy raw frames in step_callback; clamp and
+    #                              base64 in the consumer
+    # (encode_on_callback implies resize_on_callback: encoding needs the
+    # clamped frames)
+    payload['preview_on_demand'] = False
+    payload['preview_resize_on_callback'] = True
+    payload['preview_encode_on_callback'] = True
 
     inputs = sd_generation_inputs()
     inputs.params_json = json.dumps(payload).encode("UTF-8")
@@ -6104,7 +6159,11 @@ def apply_ollama_options(genparams):
     if not isinstance(ollamaopts, dict):
         return
     if "num_predict" in ollamaopts:
-        genparams["max_length"] = ollamaopts.get('num_predict', args.defaultgenamt)
+        # Ollama uses -1 (its default) for no limit and -2 to fill the context,
+        # so keep the default length for those, like max_tokens <= 0 on the OpenAI endpoints.
+        num_predict = tryparseint(ollamaopts.get('num_predict'), 0)
+        if num_predict > 0:
+            genparams["max_length"] = num_predict
     if "num_ctx" in ollamaopts:
         genparams["max_context_length"] = ollamaopts.get('num_ctx', maxctx)
     if "temperature" in ollamaopts:
@@ -6227,7 +6286,7 @@ ws ::= | " " | "\n" [ \t]{0,20}
             else:
                 genparams["stop_sequence"] = [genparams.get('stop')]
 
-        genparams["sampler_seed"] = tryparseint(genparams.get('seed', -1),-1)
+        genparams["sampler_seed"] = tryparseint(genparams.get('seed', genparams.get('sampler_seed', -1)), -1)
         genparams["mirostat"] = genparams.get('mirostat_mode', 0)
 
         if api_format==7: # ollama chat passes sampler settings inside "options", same as /api/generate
@@ -6518,7 +6577,11 @@ ws ::= | " " | "\n" [ \t]{0,20}
         except Exception as e:
             utfprint("Ollama Context Error: " + str(e))
         ollamasysprompt = genparams.get('system', "")
-        ollamabodyprompt = f"{detokstr}{user_message_start}{genparams.get('prompt', '')}{assistant_message_gen}"
+        ollama_raw = genparams.get('raw', False) is True # raw mode: the prompt is already fully formatted, so no template is added
+        if ollama_raw:
+            ollamabodyprompt = f"{detokstr}{genparams.get('prompt', '')}"
+        else:
+            ollamabodyprompt = f"{detokstr}{user_message_start}{genparams.get('prompt', '')}{assistant_message_gen}"
         ollama_stop = genparams.get('stop', [])
         if isinstance(ollama_stop, list):
             genparams["stop_sequence"] = list(ollama_stop)
@@ -6527,8 +6590,9 @@ ws ::= | " " | "\n" [ \t]{0,20}
         else:
             genparams["stop_sequence"] = []
         apply_ollama_options(genparams)
-        genparams["stop_sequence"].append(user_message_start.strip())
-        genparams["stop_sequence"].append(assistant_message_start.strip())
+        if not ollama_raw:
+            genparams["stop_sequence"].append(user_message_start.strip())
+            genparams["stop_sequence"].append(assistant_message_start.strip())
         genparams["trim_stop"] = True
         genparams["ollamasysprompt"] = ollamasysprompt
         genparams["ollamabodyprompt"] = ollamabodyprompt
@@ -13301,10 +13365,6 @@ Change Mode<br>
                     self.wfile.write(genresp)
                     return
 
-                if args.debugmode >= 1:
-                    printablegenparams = truncate_long_json(genparams,trunc_len)
-                    utfprint("\nAdapted Input: " + json.dumps(printablegenparams),1)
-
                 if args.foreground:
                     bring_terminal_to_foreground()
 
@@ -14571,6 +14631,7 @@ def show_gui():
 
     model_var = ctk.StringVar()
     lora_var = ctk.StringVar()
+    ple_var = ctk.StringVar()
     loramult_var = ctk.StringVar(value="1.0")
     preloadstory_var = ctk.StringVar()
     savedatafile_var = ctk.StringVar()
@@ -15510,6 +15571,7 @@ def show_gui():
     ctk.CTkButton(model_tab, width=70, text = "HF Search", command = model_searcher ).grid(row=1,column=0, stick="nw", padx=(370), pady=2)
     makefileentry(model_tab, "Text Lora:", "Select Lora File",lora_var, 3,width=160,singlerow=True,tooltiptxt="Select an optional GGML Text LoRA adapter to use.\nLeave blank to skip.")
     makelabelentry(model_tab, "Multiplier: ", loramult_var, 3, 50,padx=(390),singleline=True,tooltip="Scale multiplier for Text LoRA Strength. Default is 1.0", labelpadx=(330))
+    makefileentry(model_tab, "PLE Files:", "Select PLE / GGUF Shard Files", ple_var, 5, width=280, singlerow=True, filetypes=[("GGUF models", "*.gguf")], multiple=True, tooltiptxt="Select extra GGUF shards for the text model, including PLE files.\nSeparate multiple paths with |. Files may be on different drives.\nLeave blank to skip.")
     makefileentry(model_tab, "Mmproj File:", "Select Audio or Vision mmproj File", mmproj_var, 7,width=280,singlerow=True,tooltiptxt="Select a mmproj file to use for multimodal models for vision and audio recognition.\nLeave blank to skip.")
     makelabelentry(model_tab, "Vision MaxRes:", visionmaxres_var, 9, width=40, padx=(100), singleline=True, tooltip=f"Clamp MMProj vision maximum allowed resolution. Allowed values are between 512 to 2048 px (default {default_visionmaxres}).")
     makelabelentry(model_tab, "V.Min/Max Tok:", vision_min_tokens_var, 9, width=36, padx=(244), singleline=True, tooltip="Override the minimum tokens for the MMProj embedding (default -1).", labelpadx=(150))
@@ -16087,6 +16149,9 @@ def show_gui():
 
         args.model_param = None if model_var.get() == "" else model_var.get()
         args.lora = None if lora_var.get() == "" else ([lora_var.get()])
+        # Each CLI/config item is CSV; quote literal commas from picked filenames.
+        args.ple = ['"' + path.replace('"', '""') + '"' if ',' in path or '"' in path else path
+                    for path in ple_var.get().split("|") if path]
         args.loramult = (float(loramult_var.get()) if loramult_var.get()!="" else 1.0)
         pls_str_or_obj = None if preloadstory_var.get() == "" else preloadstory_var.get()
         if pls_str_or_obj and isinstance(pls_str_or_obj,str):
@@ -16248,6 +16313,8 @@ def show_gui():
         importvars_in_progress = True
         mydict = convert_invalid_args(mydict)
 
+        ple_var.set("|".join(parse_model_shards(mydict.get("ple", []))))
+
         if "threads" in mydict:
             threads_var.set(mydict["threads"])
         usemlock.set(1 if "usemlock" in mydict and mydict["usemlock"] else 0)
@@ -16297,17 +16364,16 @@ def show_gui():
                         gpu_choice_var.set(str(g))
                         break
         elif "usevulkan" in mydict and mydict['usevulkan'] is not None:
-            if "noavx2" in mydict and mydict["noavx2"]:
+            if "failsafe" in mydict and mydict["failsafe"] and vulkan_failsafe_option is not None:
+                runopts_var.set(vulkan_failsafe_option)
+                gpu_choice_var.set("All")
+                for opt in range(0,4):
+                    if opt in mydict["usevulkan"]:
+                        gpu_choice_var.set(str(opt))
+                        break
+            elif "noavx2" in mydict and mydict["noavx2"]:
                 if vulkan_noavx2_option is not None:
                     runopts_var.set(vulkan_noavx2_option)
-                    gpu_choice_var.set("All")
-                    for opt in range(0,4):
-                        if opt in mydict["usevulkan"]:
-                            gpu_choice_var.set(str(opt))
-                            break
-            elif "failsafe" in mydict and mydict["failsafe"]:
-                if vulkan_failsafe_option is not None:
-                    runopts_var.set(vulkan_failsafe_option)
                     gpu_choice_var.set("All")
                     for opt in range(0,4):
                         if opt in mydict["usevulkan"]:
@@ -19390,7 +19456,7 @@ def mk_lora_info(imgloras, multipliers):
     return preloaded_table, lora_path_map, lora_name_map
 
 autoswap_model_fields = {
-    "text": ["model", "model_param", "lora", "mmproj", "draftmodel"],
+    "text": ["model", "model_param", "lora", "mmproj", "draftmodel", "ple"],
     "stt": ["transcribemodel", "transcribealigner"],
     "tts": ["ttsmodel", "ttswavtokenizer"],
     "embed": ["embeddingsmodel"],
@@ -19419,7 +19485,7 @@ def getAutoswapModelSize(args, model_type):
     paths = set()
     for field in autoswap_model_fields[model_type]:
         value = getattr(args, field, None)
-        values = value if isinstance(value, (list, tuple)) else [value]
+        values = parse_model_shards(value) if field == "ple" and value else (value if isinstance(value, (list, tuple)) else [value])
         for path in values:
             if isinstance(path, str) and path:
                 fullpath = os.path.abspath(path)
@@ -19479,7 +19545,7 @@ def disableSwappedFieldsInConfig(args, swapReqType, autoswap_settings):
             if model_type == "image" and autoswap_settings.get("skipImageUnload", False):
                 continue
             for field in fields:
-                setattr(args, field, "")
+                setattr(args, field, [] if field == "ple" else "")
 
 
 def kcpp_main_process(launch_args, g_memory=None, gui_launcher=False):
@@ -20651,6 +20717,7 @@ if __name__ == '__main__':
     compatgroup.add_argument("--usecpu", help="Do not use any GPU acceleration (CPU Only)", action='store_true')
     modelgroup = parser.add_mutually_exclusive_group() #we want to be backwards compatible with the unnamed positional args
     modelgroup.add_argument("--model","-m", metavar=('[filenames]'), help="Model file to load. Accepts multiple values if they are URLs.", type=str, nargs='+', default=[])
+    parser.add_argument("--ple", "--shard", metavar="FNAME,...", action="append", default=[], help="Extra GGUF shards for the model, comma separated. May be repeated; paths can be on different drives.")
     modelgroup.add_argument("model_param", help="Model file to load (positional)", nargs="?")
     parser.add_argument("--config", metavar=('[filename]'), help="Load settings from a .kcpps file. Explicit command-line arguments override the file", type=str, nargs=1)
     parser.add_argument("--contextsize","--ctx-size", "-c", help=f"Controls the memory allocated for maximum context size, only change if you need more RAM for big contexts. (default {default_maxctx}).",metavar=('[256 to 524288]'), type=check_range(int,256,524288), default=default_maxctx)
