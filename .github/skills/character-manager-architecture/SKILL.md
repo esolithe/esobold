@@ -177,6 +177,10 @@ Use this skill before changing library behavior in these areas:
 - Decision: long-lived architecture and policy decisions must be recorded in this skill and, when enforceable, in matching instruction files.
 - Why: chat/session/repo memory systems are supplemental and non-authoritative; in-repo policy must remain durable and reviewable.
 
+### D33. Full library sync thumbnail pre-stage uses prune/rebuild flow
+- Decision: `putAllCharacterManagerData` must stage thumbnails via `pruneThumbnailStoresDeep({ includeRemote: true })` before manager item uploads.
+- Why: prune/rebuild path is the known-correct convergence flow for block linkage and avoids historical block over-selection seen in direct sync-only pre-stage.
+
 ## User-Confirmed Policy Locks (2026-12-11)
 
 These are explicit user decisions and are defaults unless the user asks to change them:
@@ -199,6 +203,9 @@ These are explicit user decisions and are defaults unless the user asks to chang
 6. Persistence of architecture rules:
    - Persistent architecture rules and policy locks must be captured in this skill/instruction set, not only in transient memory notes.
 
+7. Thumbnail pre-stage strategy:
+   - Full library sync must use prune/rebuild thumbnail pre-stage (`pruneThumbnailStoresDeep` with remote reconciliation) rather than direct sync-only staging, unless explicitly changed by user request.
+
 ## Backend Contract Rules (Must Not Be Violated)
 
 1. /api/data/put is create-only for filename.
@@ -218,6 +225,7 @@ These are explicit user decisions and are defaults unless the user asks to chang
 5. Never mix thumbnail inline blobs into manager metadata payload when thumbnailHash is available.
 6. Never perform a replacement remote write with /api/data/put unless the target filename has been removed first.
 7. Never store authoritative architecture/policy decisions only in memory files.
+8. Never switch full library sync thumbnail pre-stage back to direct sync-only flow without explicit user approval.
 
 ## Doubt Escalation Prompts (Ask User Before Changing Behavior)
 

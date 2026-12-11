@@ -1356,8 +1356,8 @@ let pruneThumbnailStoresDeep = async ({ password = "", isEncrypted = false, incl
 
 let pruneLibraryThumbnailStores = () => {
     popupUtils.reset()
-    msgboxYesNo("Pruning thumbnails can be slow on large libraries. Continue?", "Prune thumbnails", async () => {
-        waitingToast.setText("Pruning thumbnail stores")
+    msgboxYesNo("Repairing thumbnails can be slow on large libraries. Continue?", "Repair thumbnails", async () => {
+        waitingToast.setText("Repairing thumbnail stores")
         waitingToast.show()
         try {
             await ensureLibraryThumbnailStores()
@@ -1431,9 +1431,13 @@ let putAllCharacterManagerData = () => {
                         }
                     })
 
-                    waitingToast.setText("Syncing thumbnail blocks (pre-stage before library items)")
+                    waitingToast.setText("Repairing + syncing thumbnail blocks (pre-stage before library items)")
                     waitingToast.show()
-                    await syncThumbnailStoresToServer(password, isEncrypted)
+                    await pruneThumbnailStoresDeep({
+                        password,
+                        isEncrypted,
+                        includeRemote: true,
+                    })
 
                     let remoteManagerSaves = await getServerSaves({ typeName: "Manager" })
                     if (typeof remoteManagerSaves !== "object" || remoteManagerSaves === null) {
@@ -3736,8 +3740,8 @@ let showCharacterList = async (event = undefined, serverLoad = false, isReturn =
         serverContainer.appendChild(syncTile)
     }
 
-    let pruneTile = createIcon("Prune thumbnails", "url('/static/img/bin.svg')")
-    pruneTile.title = "Repair and prune thumbnail block stores (can be slow)"
+    let pruneTile = createIcon("Repair thumbnails", "url('/static/img/bin.svg')")
+    pruneTile.title = "Repair thumbnail block stores (can be slow)"
     pruneTile.addEventListener("click", () => pruneLibraryThumbnailStores())
     serverContainer.appendChild(pruneTile)
 

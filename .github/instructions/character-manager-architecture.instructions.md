@@ -38,6 +38,7 @@ applyTo:
 2. If any architecture decision is ambiguous, ask the user explicit prompt questions before changing behavior.
 3. Validate encrypted and unencrypted sync/load/delete paths after edits.
 4. If behavior/policy semantics change, update the in-repo skill/instruction files in the same change; do not rely on memory-only notes.
+5. For full library sync thumbnail staging, use prune/rebuild reconciliation flow (`pruneThumbnailStoresDeep` with remote reconciliation) unless the user explicitly requests a different strategy.
 
 ## Prohibited
 
@@ -45,3 +46,4 @@ applyTo:
 2. Assuming /api/data/put performs overwrite.
 3. Silent best-effort partial sync behavior unless user explicitly requests it.
 4. Keeping authoritative architecture decisions only in transient memory notes without updating the in-repo skill/instruction set.
+5. Switching full library sync thumbnail pre-stage to direct sync-only mode without explicit user approval.
