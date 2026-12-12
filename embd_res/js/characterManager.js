@@ -769,7 +769,7 @@ let loadThumbnailForMeta = async (meta) => {
             updateCharacterListFromAllDe();
             libraryChangesOccurred = true;
             waitingToast.hide();
-            return thumbnail;
+            return dataUrl;
         }
         return undefined
     }
