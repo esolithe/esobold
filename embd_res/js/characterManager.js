@@ -756,21 +756,15 @@ let loadThumbnailForMeta = async (meta) => {
             if (typeof window?.registerThumbnailDataUrl === "function") {
                 thumbnailHash = await window.registerThumbnailDataUrl(dataUrl)
             }
-            let dataToSave = {
-                id: characterId,
-                name: charName,
-                data: charData,
-                image: b64Url,
-                thumbnail: dataUrl,
-                thumbnailHash: thumbnailHash,
-                hasTriedFallbackThumbnailGen: true
-            }
-            await indexeddb_save(getCharacterStorageKey(characterId), JSON.stringify(dataToSave))
+            data.thumbnail = dataUrl;
+            data.thumbnailHash = thumbnailHash;
+            data.hasTriedFallbackThumbnailGen = true;
+            await indexeddb_save(getCharacterStorageKey(data.id), JSON.stringify(data))
             if (!!thumbnailHash) {
-                upsertCharacterMetadata({ id: characterId, name: charName, thumbnailHash: thumbnailHash, type: "Character" })
+                upsertCharacterMetadata({ id: data.id, name: data.name, thumbnailHash: thumbnailHash, type: (meta?.type || "Character") })
             }
             else {
-                upsertCharacterMetadata({ id: characterId, name: charName, thumbnail: dataUrl, type: "Character" })
+                upsertCharacterMetadata({ id: data.id, name: data.name, thumbnail: dataUrl, type: (meta?.type || "Character") })
             }
             updateCharacterListFromAllDe();
             libraryChangesOccurred = true;
