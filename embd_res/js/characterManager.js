@@ -222,6 +222,8 @@ const LIBRARY_PAGINATION_SCROLL_THRESHOLD = 0.8
 const LIBRARY_THUMBNAIL_CONCURRENCY_LIMIT = 3
 const LIBRARY_SYNC_CONCURRENCY_LIMIT = 3
 const LIBRARY_UPLOAD_CONCURRENCY_LIMIT = 3
+const SYNC_MAX_UPLOAD_ATTEMPTS_PER_ITEM = 5
+const SYNC_UPLOAD_ATTEMPT_DELAY = 3 * 1024 * 1024
 
 let thumbnailStoreManifestCache = undefined
 let pendingThumbnailStoreMigration = undefined
@@ -746,31 +748,40 @@ let getCachedThumbnailForMeta = (meta) => {
 
 let loadThumbnailForMeta = async (meta) => {
     let attemptHardRefreshOfThumbnail = async () => {
-        // Load full data and regenerate thumbnails if missing
-        waitingToast.setText(`Thumbnail for ${meta.name} is not saved, regenerating...`)
-        waitingToast.show()
-        let data = await getCharacterData(meta.id)
-        if (!!data?.image) {
-            let dataUrl = !!data?.thumbnail ? data?.thumbnail : await generateThumbnail(data.image, [256, 256])
-            let thumbnailHash = undefined
-            if (typeof window?.registerThumbnailDataUrl === "function") {
-                thumbnailHash = await window.registerThumbnailDataUrl(dataUrl)
+        try {
+            // Load full data and regenerate thumbnails if missing
+            waitingToast.setText(`Thumbnail for ${meta.name} is not saved, regenerating...`)
+            waitingToast.show()
+            let data = await getCharacterData(meta.id)
+            if (!!data?.image) {
+                let dataUrl = !!data?.thumbnail ? data?.thumbnail : await generateThumbnail(data.image, [256, 256])
+                let thumbnailHash = undefined
+                if (typeof window?.registerThumbnailDataUrl === "function") {
+                    thumbnailHash = await window.registerThumbnailDataUrl(dataUrl)
+                }
+                data.thumbnail = dataUrl;
+                data.thumbnailHash = thumbnailHash;
+                data.hasTriedFallbackThumbnailGen = true;
+                await indexeddb_save(getCharacterStorageKey(data.id), JSON.stringify(data))
+                if (!!thumbnailHash) {
+                    upsertCharacterMetadata({ id: data.id, name: data.name, thumbnailHash: thumbnailHash, type: (meta?.type || "Character") })
+                }
+                else {
+                    upsertCharacterMetadata({ id: data.id, name: data.name, thumbnail: dataUrl, type: (meta?.type || "Character") })
+                }
+                updateCharacterListFromAllDe();
+                libraryChangesOccurred = true;
+                waitingToast.hide();
+                return dataUrl;
             }
-            data.thumbnail = dataUrl;
-            data.thumbnailHash = thumbnailHash;
-            data.hasTriedFallbackThumbnailGen = true;
-            await indexeddb_save(getCharacterStorageKey(data.id), JSON.stringify(data))
-            if (!!thumbnailHash) {
-                upsertCharacterMetadata({ id: data.id, name: data.name, thumbnailHash: thumbnailHash, type: (meta?.type || "Character") })
-            }
-            else {
-                upsertCharacterMetadata({ id: data.id, name: data.name, thumbnail: dataUrl, type: (meta?.type || "Character") })
-            }
-            updateCharacterListFromAllDe();
-            libraryChangesOccurred = true;
-            waitingToast.hide();
-            return dataUrl;
         }
+        catch (e) {
+            console.error(`Failed to regenerate thumbnail: ${e}`, e)
+        }
+        finally {
+            waitingToast.hide()
+        }
+        
         return undefined
     }
     
@@ -1161,14 +1172,30 @@ let putRemoteDataFile = async (remoteEndpoint, bodyData) => {
 }
 
 let upsertRemoteManagerDataFile = async (remoteEndpoint, bodyData) => {
+    let sleepAsync = async (time) => {
+        return new Promise((resolve) => setTimeout(resolve, time))
+    }
+
     let filename = `${bodyData?.filename || ""}`.trim()
     if (filename === "") {
         throw new Error("Missing remote filename")
     }
 
-    await removeRemoteFileIfPresent(remoteEndpoint, filename)
+    for (let i = 0; i <= SYNC_MAX_UPLOAD_ATTEMPTS_PER_ITEM; i++) {
+        try {
+            await removeRemoteFileIfPresent(remoteEndpoint, filename)
 
-    return putRemoteDataFile(remoteEndpoint, bodyData)
+            return putRemoteDataFile(remoteEndpoint, bodyData)
+        }
+        catch (e) {
+            if (i === SYNC_MAX_UPLOAD_ATTEMPTS_PER_ITEM) {
+                throw e;
+            }
+            console.error(`Upload to server for ${filename} failed due to ${e}`, e)
+            await sleepAsync(SYNC_UPLOAD_ATTEMPT_DELAY)
+        }
+    }
+    
 }
 
 let syncThumbnailStoresToServer = async (password, isEncrypted) => {
