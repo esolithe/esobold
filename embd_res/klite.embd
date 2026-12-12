@@ -28828,7 +28828,7 @@ Current version indicated by LITEVER below.
 	}
 
 	/* split: src/ui/gametext/render.js */
-	function render_gametext(save=true, force_scroll=true)
+	async function render_gametext(save=true, force_scroll=true)
 	{
 		document.getElementById("gametext").contentEditable = (document.getElementById("allowediting").checked && pending_response_id=="");
 		let inEditMode = (document.getElementById("allowediting").checked ? true : false);
@@ -29003,7 +29003,7 @@ Current version indicated by LITEVER below.
 			{
 				document.getElementById("corpo_welcome").classList.add("hidden");
 				let textToRender = concat_gametext(false, "", "", "", true);
-				document.getElementById("corpo_body").innerHTML = render_corpo_ui(textToRender);
+				document.getElementById("corpo_body").innerHTML = await render_corpo_ui(textToRender);
 				corpoedit_resize_input();
 			}
 
@@ -29027,7 +29027,7 @@ Current version indicated by LITEVER below.
 				}
 				else
 				{
-					document.getElementById("chat_msg_body").innerHTML = render_aesthetic_ui(textToRender,false);
+					document.getElementById("chat_msg_body").innerHTML = await render_aesthetic_ui(textToRender,false);
 				}
 			}
 
@@ -29082,7 +29082,7 @@ Current version indicated by LITEVER below.
 			document.getElementById("enhancedchatinterface").classList.add("hidden");
 			document.getElementById("corpointerface").classList.add("hidden");
 			document.getElementById("normalinterface").classList.remove("hidden");
-			document.getElementById("gametext").innerHTML = render_classic_ui(inEditMode);
+			document.getElementById("gametext").innerHTML = await render_classic_ui(inEditMode);
 		}
 
 		if (inEditMode && isCorpoUiStyle) {
@@ -29279,7 +29279,7 @@ Current version indicated by LITEVER below.
 		}
 	}
 
-	function render_classic_ui(inEditMode) //classic ui is also used for all edit modes
+	async function render_classic_ui(inEditMode) //classic ui is also used for all edit modes
 	{
 		if (gametext_arr.length == 0 && synchro_pending_stream=="" && pending_response_id=="")
 		{
@@ -29392,7 +29392,7 @@ Current version indicated by LITEVER below.
 							currmsg = namepart + currmsg;
 						}
 
-						let imageToUse = getImageForSource(curr?.source, curr.name), isHuman = false, putRaw = false;
+						let imageToUse = await getImageForSource(curr?.source, curr.name), isHuman = false, putRaw = false;
 						if (curr?.source !== undefined) {
 							switch (curr?.source) {
 								case "human":
@@ -30319,7 +30319,7 @@ Current version indicated by LITEVER below.
 	}
 
 	var corpo_editing_turn = -1;
-	function render_corpo_ui(input)
+	async function render_corpo_ui(input)
 	{
 		var corpobody = document.getElementById("corpo_body");
 		if(!corpobody)
@@ -30404,7 +30404,7 @@ Current version indicated by LITEVER below.
 				newbodystr += `<div style="width:100%">`;
 			}
 			else {
-				let imageToUse = getImageForSource(curr?.source, curr.name);
+				let imageToUse = await getImageForSource(curr?.source, curr.name);
 				if (imageToUse === undefined)
 				{
 					imageToUse = curr.myturn ? "var(--img_humansquare)" : "var(--img_nikosquare)"
@@ -33067,7 +33067,7 @@ Current version indicated by LITEVER below.
 		});
 	}
 
-	function getImageUrlFromCharacter(characterNameOrId)
+	async function getImageUrlFromCharacter(characterNameOrId)
 	{
 		let charData = findCharacterMetaById(characterNameOrId) || findCharacterMetaByName(characterNameOrId)
 		let styleIdKey = `${charData?.id || charData?.name || ""}`.replaceAll(/[^\w]/g, "_")
@@ -33077,23 +33077,16 @@ Current version indicated by LITEVER below.
 		if ((thumbnailData === undefined || thumbnailData === null || `${thumbnailData}`.trim() === "") && !!charData?.thumbnailHash && typeof window?.getCachedThumbnailForMeta === "function") {
 			thumbnailData = window.getCachedThumbnailForMeta(charData)
 			if ((thumbnailData === undefined || thumbnailData === null || `${thumbnailData}`.trim() === "") && typeof window?.loadThumbnailForMeta === "function") {
-				window.loadThumbnailForMeta(charData).then((loadedThumbnail) => {
+				try {
+					let loadedThumbnail = await window.loadThumbnailForMeta(charData)
 					if (loadedThumbnail === undefined || loadedThumbnail === null || `${loadedThumbnail}`.trim() === "") {
-						return
+						return undefined
 					}
-					let styleElem = document.getElementById(id)
-					if (!styleElem)
-					{
-						styleElem = document.createElement("style");
-						styleElem.id = id
-						document.body.appendChild(styleElem)
-					}
-					styleElem.innerHTML = `:root{
-						${varName}:url(${loadedThumbnail})
-					}`
-				}).catch(() => {
+					thumbnailData = loadedThumbnail
+				}
+				catch (e) {
 					// best-effort hydration for hash-backed thumbnails
-				})
+				}
 			}
 		}
 		if (charData !== undefined && thumbnailData !== undefined && `${thumbnailData}`.trim() !== "")
@@ -33113,7 +33106,7 @@ Current version indicated by LITEVER below.
 		return undefined
 	}
 
-	function getImageForSource(source, name)
+	async function getImageForSource(source, name)
 	{
 		if (name === "User")
 		{
@@ -33126,7 +33119,7 @@ Current version indicated by LITEVER below.
 		if (name === undefined) {
 			return undefined;
 		}
-		let imageFromIndexDB = getImageUrlFromCharacter(name)
+		let imageFromIndexDB = await getImageUrlFromCharacter(name)
 		if (imageFromIndexDB !== undefined)
 		{
 			return imageFromIndexDB;
@@ -33147,9 +33140,9 @@ Current version indicated by LITEVER below.
 		return undefined
 	}
 
-	function render_aesthetic_ui(input, isPreview) //class suffix string used to prevent defined styles from leaking into global scope
+	async function render_aesthetic_ui(input, isPreview) //class suffix string used to prevent defined styles from leaking into global scope
 	{
-		const avatarImage = function(for_ai, source = undefined, name = undefined) { //todo: this is still bad code, but will keep it for now
+		const avatarImage = async function(for_ai, source = undefined, name = undefined) { //todo: this is still bad code, but will keep it for now
 			if(as.border_style == 'None')
 			{
 				return ''; //for no portrait
@@ -33158,7 +33151,7 @@ Current version indicated by LITEVER below.
 			let radius = (as.border_style == 'Circle' ? '1000rem' : (as.border_style == 'Rounded' ? '1.6rem' : '0.1rem'));
 			let width, height;
 			let imgclassname = "";
-			let imageToUse = getImageForSource(source, name);
+			let imageToUse = await getImageForSource(source, name);
 			if (imageToUse === undefined && ((for_ai && !as.AI_portrait) || (!for_ai && !as.you_portrait)))
 			{
 				return "";
@@ -33412,12 +33405,12 @@ Current version indicated by LITEVER below.
 			newbodystr += `<div style='display:flex; align-items:stretch; flex-direction: row;'>`;
 			if(curr.myturn)
 			{
-				newbodystr += `${(showavatar? avatarImage(false, curr?.source, curr?.name):"")}
+				newbodystr += `${(showavatar? await avatarImage(false, curr?.source, curr?.name):"")}
 				<div class='aui_myturn_block ${turnParticipantClass}'`;
 			}
 			else
 			{
-				newbodystr += `${(showavatar? avatarImage(true, curr?.source, curr?.name):"")}
+				newbodystr += `${(showavatar? await avatarImage(true, curr?.source, curr?.name):"")}
 				<div class='aui_aiturn_block ${turnParticipantClass}'`;
 			}
 			newbodystr += ` style='flex: 1; display:flex; padding: ${as.padding()}; margin: ${as.margin()}; min-height:${as.background_minHeight}px;`

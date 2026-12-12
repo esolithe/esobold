@@ -2770,8 +2770,8 @@ let applyQuickStartSelection = async () => {
         let waitForRenderGametext = () => {
             let ogRender = render_gametext
             return {promise: new Promise(resolve => {
-                render_gametext = (...args) => {
-                    ogRender(...args)
+                render_gametext = async (...args) => {
+                    await ogRender(...args)
                     render_gametext = ogRender
                     resolve()
                 }

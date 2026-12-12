@@ -4131,8 +4131,8 @@ let renderSuggestions = () => {
 
 let originalRenderGametext = render_gametext;
 
-render_gametext = (save = true, forceScroll) => {
-    originalRenderGametext(save, forceScroll)
+render_gametext = async (save = true, forceScroll) => {
+    await originalRenderGametext(save, forceScroll)
     if (isAgentModeEnabledAndSetCorrectly()) {
         renderSuggestions()
     }

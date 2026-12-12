@@ -264,9 +264,9 @@ export const buildLibraryUtilsCommands = (ctx) => {
 		let originalRender = render_gametext
 		try {
 			await new Promise((resolve, reject) => {
-				render_gametext = (...args) => {
+				render_gametext = async (...args) => {
 					try {
-						originalRender(...args)
+						await originalRender(...args)
 						resolve()
 					}
 					catch (e) {
