@@ -65,11 +65,17 @@ hideAllServerSavingPopups = () => {
     hideServerSavingPopup()
 }
 
-handleError = (e) => {
-    console.error(e)
+handleError = (e, msg = undefined) => {
+    if (!!msg) {
+        console.error(msg, e)
+    }
+    else {
+        console.error(e)
+    }
     hideAllServerSavingPopups()
     waitingToast.hide()
-    msgbox(!!e?.message ? e.message : (!!e?.error ? e.error : e))
+    let msgboxContent = !!msg ? msg : !!e?.message ? e.message : (!!e?.error ? e.error : e)
+    msgbox(msgboxContent)
 }
 
 getServerSaves = async (filter = {}) => {
@@ -439,7 +445,7 @@ loadServerFile = async (fileName, b64Data) => {
         }
     }
     catch (e) {
-        handleError("Unable to load save data - either file is broken or password entered wrongly")
+        handleError(e, "Unable to load save data - either file is broken or password entered wrongly")
     }
 }
 

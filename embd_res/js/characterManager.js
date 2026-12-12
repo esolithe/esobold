@@ -1589,7 +1589,7 @@ let pruneLibraryThumbnailStores = () => {
         }
         catch (e) {
             waitingToast.hide()
-            handleError(`Could not prune thumbnail stores: ${e}`)
+            handleError(e, `Could not prune thumbnail stores: ${e}`)
         }
     })
 }
@@ -1747,7 +1747,7 @@ let putAllCharacterManagerData = () => {
                     await saveRemoteSyncState(remoteSyncState)
                 }
                 catch (e) {
-                    handleError(`Error syncing library manager data: ${e}`)
+                    handleError(e, `Error syncing library manager data: ${e}`)
                 }
                 finally {
                     waitingToast.hide()
@@ -2367,9 +2367,8 @@ let fileInputToFilesExtensionAware = async (files, fileCallback, options = {}) =
             await Promise.resolve(callback(result, { currentIndex, totalCount, completedCount }))
         }
         catch (e) {
-            console.error(e)
             let { fileName } = parseUploadFileNameAndExtension(file)
-            handleError(`${fileName}: Failed to read import file`)
+            handleError(e, `${fileName}: Failed to read import file`)
         }
         finally {
             releaseUploadReadResult(result)
@@ -2505,12 +2504,11 @@ let managerUploadHandler = async function (result, waitingText = undefined) {
     }
     catch (e) {
         waitingToast.hide()
-        console.error(e)
         if (normalizedExt === ".json") {
-            handleError(`${fileName}: Failed to parse JSON`)
+            handleError(e, `${fileName}: Failed to parse JSON`)
         }
         else {
-            handleError(`${fileName}: Failed to import file`)
+            handleError(e, `${fileName}: Failed to import file`)
         }
         return false
     }
@@ -2663,9 +2661,8 @@ let loadLibraryEntryByName = async (name, entryTypeName, loader) => {
         return true
     }
     catch (e) {
-        console.error(e)
         waitingToast.hide()
-        handleError(`Could not load ${entryTypeName}: ${name}`)
+        handleError(e, `Could not load ${entryTypeName}: ${name}`)
         return false
     }
 }
@@ -2679,9 +2676,8 @@ let loadLibraryPayload = async (entryTypeName, label, payload, loader) => {
         return true
     }
     catch (e) {
-        console.error(e)
         waitingToast.hide()
-        handleError(`Could not load ${entryTypeName}: ${label}`)
+        handleError(e, `Could not load ${entryTypeName}: ${label}`)
         return false
     }
 }
@@ -2749,8 +2745,7 @@ let deleteLibraryEntryByMeta = async (metaLike, entryTypeName = "entry") => {
         return true
     }
     catch (e) {
-        console.error(e)
-        handleError(`Could not delete ${entryTypeName}: ${entryName || remoteFilename}`)
+        handleError(e, `Could not delete ${entryTypeName}: ${entryName || remoteFilename}`)
         return false
     }
     finally {
@@ -3288,7 +3283,7 @@ let showCharacterList = async (event = undefined, serverLoad = false, isReturn =
                     handleError(`${fileName}: File is not a valid scenario save`)
                 }
             } catch (e) {
-                handleError(`${fileName}: Failed to parse JSON`)
+                handleError(e, `${fileName}: Failed to parse JSON`)
             }
         }, [".json"], false, () => {
             window.pending_library_upload = false
@@ -4063,7 +4058,7 @@ let showCharacterList = async (event = undefined, serverLoad = false, isReturn =
         }
         catch (e) {
             waitingToast.hide()
-            handleError(`Could not migrate old data: ${e}`)
+            handleError(e, `Could not migrate old data: ${e}`)
         }
     })
     addBulkTile("Delete all", "url('/static/img/bin.svg')", "Delete all local library data (cannot be undone)", async () => {

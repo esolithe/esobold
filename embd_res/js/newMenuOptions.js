@@ -389,7 +389,6 @@ confirm_settings = () => {
     }
     catch (e)
     {
-        console.log(e)
         handleError(e)
     }
 }
