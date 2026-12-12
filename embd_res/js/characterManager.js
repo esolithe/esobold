@@ -219,6 +219,7 @@ const LIBRARY_THUMBNAIL_BLOCK_TYPE_NAME = "ThumbnailBlock"
 const LIBRARY_REMOTE_SYNC_STATE_INDEXDB_KEY = "libraryRemoteSyncState"
 const LIBRARY_PAGINATION_CHUNK_SIZE = 100
 const LIBRARY_PAGINATION_SCROLL_THRESHOLD = 0.8
+const LIBRARY_THUMBNAIL_CONCURRENCY_LIMIT = 3
 const LIBRARY_SYNC_CONCURRENCY_LIMIT = 3
 const LIBRARY_UPLOAD_CONCURRENCY_LIMIT = 3
 
@@ -744,49 +745,7 @@ let getCachedThumbnailForMeta = (meta) => {
 }
 
 let loadThumbnailForMeta = async (meta) => {
-    let cached = getCachedThumbnailForMeta(meta)
-    if (!!cached) {
-        return cached
-    }
-    let hash = `${meta?.thumbnailHash || ""}`.trim()
-    if (hash === "") {
-        return undefined
-    }
-
-    let manifest = await loadThumbnailManifestFromIndexDB()
-    let blockId = manifest.hashToBlock[hash]
-    if (!blockId) {
-        let regenerated = await tryRegenerateLocalThumbnailStoresForHash(hash)
-        if (regenerated) {
-            manifest = await loadThumbnailManifestFromIndexDB()
-            blockId = manifest.hashToBlock[hash]
-        }
-    }
-    if (!blockId) {
-        return undefined
-    }
-
-    let block = await loadThumbnailBlockFromIndexDB(blockId)
-    if (!!block?.entries && typeof block.entries[hash] === "string" && block.entries[hash].trim() !== "") {
-        return block.entries[hash]
-    }
-
-    let didHydrateBlock = await hydrateThumbnailBlockFromServerOnDemand(blockId, hash)
-    if (!didHydrateBlock) {
-        let regenerated = await tryRegenerateLocalThumbnailStoresForHash(hash)
-        if (!regenerated) {
-            return undefined
-        }
-        manifest = await loadThumbnailManifestFromIndexDB()
-        blockId = manifest.hashToBlock[hash]
-        if (!blockId) {
-            return undefined
-        }
-        block = await loadThumbnailBlockFromIndexDB(blockId)
-        if (!!block?.entries && typeof block.entries[hash] === "string" && block.entries[hash].trim() !== "") {
-            return block.entries[hash]
-        }
-        
+    let attemptHardRefreshOfThumbnail = async () => {
         // Load full data and regenerate thumbnails if missing
         waitingToast.setText(`Thumbnail for ${meta.name} is not saved, regenerating...`)
         waitingToast.show()
@@ -817,8 +776,53 @@ let loadThumbnailForMeta = async (meta) => {
             libraryChangesOccurred = true;
             waitingToast.hide();
             return thumbnail;
-        }		
+        }
         return undefined
+    }
+    
+    let cached = getCachedThumbnailForMeta(meta)
+    if (!!cached) {
+        return cached
+    }
+    let hash = `${meta?.thumbnailHash || ""}`.trim()
+    if (hash === "") {
+        return await attemptHardRefreshOfThumbnail()
+    }
+
+    let manifest = await loadThumbnailManifestFromIndexDB()
+    let blockId = manifest.hashToBlock[hash]
+    if (!blockId) {
+        let regenerated = await tryRegenerateLocalThumbnailStoresForHash(hash)
+        if (regenerated) {
+            manifest = await loadThumbnailManifestFromIndexDB()
+            blockId = manifest.hashToBlock[hash]
+        }
+    }
+    if (!blockId) {
+        return await attemptHardRefreshOfThumbnail()
+    }
+
+    let block = await loadThumbnailBlockFromIndexDB(blockId)
+    if (!!block?.entries && typeof block.entries[hash] === "string" && block.entries[hash].trim() !== "") {
+        return block.entries[hash]
+    }
+
+    let didHydrateBlock = await hydrateThumbnailBlockFromServerOnDemand(blockId, hash)
+    if (!didHydrateBlock) {
+        let regenerated = await tryRegenerateLocalThumbnailStoresForHash(hash)
+        if (!regenerated) {
+            return undefined
+        }
+        manifest = await loadThumbnailManifestFromIndexDB()
+        blockId = manifest.hashToBlock[hash]
+        if (!blockId) {
+            return undefined
+        }
+        block = await loadThumbnailBlockFromIndexDB(blockId)
+        if (!!block?.entries && typeof block.entries[hash] === "string" && block.entries[hash].trim() !== "") {
+            return block.entries[hash]
+        }
+        return await attemptHardRefreshOfThumbnail()
     }
 
     block = await loadThumbnailBlockFromIndexDB(blockId)
@@ -826,7 +830,7 @@ let loadThumbnailForMeta = async (meta) => {
         return block.entries[hash]
     }
 
-    return undefined
+    return await attemptHardRefreshOfThumbnail()
 }
 
 window.getCachedThumbnailForMeta = getCachedThumbnailForMeta
