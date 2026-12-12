@@ -867,9 +867,9 @@ let hideAgentModeCotForAestheticMode = (container = document) => {
 
 let originalRenderAestheticUI = render_aesthetic_ui
 
-render_aesthetic_ui = (input, isPreview) => {
+render_aesthetic_ui = async (input, isPreview) => {
     let aestheticHTML = document.createElement("div")
-    aestheticHTML.innerHTML = originalRenderAestheticUI(input, isPreview)
+    aestheticHTML.innerHTML = await originalRenderAestheticUI(input, isPreview)
     if (isAgentModeEnabledAndSetCorrectly() && !!localsettings?.agentHideCOT) {
         hideAgentModeCotForAestheticMode(aestheticHTML)
     }
