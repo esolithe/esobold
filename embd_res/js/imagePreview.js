@@ -4,10 +4,10 @@ window.addEventListener("load", () => {
       let isThumbnailElem = (elem.style?.backgroundImage || "").startsWith("var(--img_character")
       let imgContent;
       if (isThumbnailElem) {
-        let styledName = elem.style.backgroundImage.replace(/^var\(--img_character_(.*)\)$/, "$1")
+        let varName = elem.style.backgroundImage.replace(/^var\((.*)\)$/, "$1")
         let chatNameOrIds = Object.entries(charThumbnailLinks).map(entry => {
           let [key, value] = entry
-          if (value === styledName) {
+          if (value === varName) {
             return key
           }
           return null
