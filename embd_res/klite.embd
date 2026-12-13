@@ -32751,11 +32751,11 @@ Current version indicated by LITEVER below.
 		updateAestheticTextPreview();
 	}
 
-	function hideAestheticUISettingsMenu(confirm) {
+	async function hideAestheticUISettingsMenu(confirm) {
 		if (!confirm) {
 			aestheticInstructUISettings = deepCopyAestheticSettings(tempAestheticInstructUISettings);
 			localsettings.groupchat_data = tempAestheticGroupchatData || {};
-			refreshAestheticPreview(false);
+			await refreshAestheticPreview(false);
 		}
 		tempAestheticInstructUISettings = null;
 		tempAestheticGroupchatData = null;
@@ -32771,10 +32771,10 @@ Current version indicated by LITEVER below.
 		return copy;
 	}
 
-	function refreshAestheticPreview(updateFromUI = true) {
+	async function refreshAestheticPreview(updateFromUI = true) {
 		if (updateFromUI) { updateDataFromUI(); }
 		updateUIFromData();
-		updateAestheticTextPreview();
+		await updateAestheticTextPreview();
 		character_creator_updateimg();
 	}
 
@@ -32904,7 +32904,7 @@ Current version indicated by LITEVER below.
 		}
 	}
 
-	function updateAestheticTextPreview() {
+	async function updateAestheticTextPreview() {
 		let preview = `The shadows dance across the walls under the flickering candlelight of the quiet tavern.\n\nIt is well past dinnertime, and a cool breeze fills the room, which is nearly silent except for the hushed conversations from the few remaining patrons.\n{{[OUTPUT]}}\n*A small Kobold wearing a tattered brown cloak scurries up to you*\n\n"Excuse me, adventurer, I am Kobo the Kobold," he coughs softly and continues, "could you spare me a little coin? I haven't eaten for so long..." *kobo looks downcast with pleading eyes*\n{{[INPUT]}}\n*retrieves a small copper coin from a leather pouch, and places it on the table*\n\n"Hmm, that depends. Do you know to calculate the factorial of a number?", you chuckle.\n{{[OUTPUT]}}\nThe pathetic Kobold looks taken aback by your strange request, but then grudgingly agrees. *sighs heavily* "I guess..." *takes a few steps backwards, and starts scratching into the grimy floor with a stick*\n\n"Kobo just needs some food..." The kobold takes a deep breath and starts writing.\n\n\`\`\`\ndef factorial(n):\n  if n == 0:\n    return 1\n  else:\n    return n * factorial(n-1)\n\`\`\`\n*Kobo looks at you again* "Is that... acceptable?"\n{{[INPUT]}}\n*patting the sad kobold on his head, as he gratefully accepts the coin*\n\n"Aww there you go! Try not to spend it all it one place."\n\nYou watch as Kobo scampers off into the distance.`;
 		if(localsettings.opmode==3)
 		{
@@ -32916,7 +32916,7 @@ Current version indicated by LITEVER below.
 			preview = replaceAll(preview,'{{[OUTPUT]}}', "");
 			preview = replaceAll(preview,'{{[INPUT]}}', "");
 		}
-		document.getElementById('aesthetic_text_preview').innerHTML = render_aesthetic_ui(preview,true);
+		document.getElementById('aesthetic_text_preview').innerHTML = await render_aesthetic_ui(preview,true);
 	}
 	
 	/* split: src/ui/aesthetic/render.js */
