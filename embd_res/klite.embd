@@ -33067,12 +33067,7 @@ Current version indicated by LITEVER below.
 		});
 	}
 
-	let imageThumbnailUrls = {}
-	function clearImageUrls() {
-		imageThumbnailUrls = {}
-	}
-
-	let clearImageUrlsDe = debounce(clearImageUrls, 5000);
+	let charThumbnailLinks = {}
 
 	async function getImageUrlFromCharacter(characterNameOrId)
 	{
@@ -33082,8 +33077,8 @@ Current version indicated by LITEVER below.
 		let varName = `--img_character_${styleIdKey}`
 
 		// Skip all look ups if part of the same page render
-		if (!!imageThumbnailUrls[characterNameOrId]) {
-			return `var(${varName})`
+		if (!!charThumbnailLinks[characterNameOrId]) {
+			return `var(${charThumbnailLinks[characterNameOrId]})`
 		}
 
 		let thumbnailData = charData?.thumbnail
@@ -33114,9 +33109,8 @@ Current version indicated by LITEVER below.
 			styleElem.innerHTML = `:root{
 				${varName}:url(${thumbnailData})
 			}`
-			// Add to temp cache (buffers against the whole page render)
-			imageThumbnailUrls[characterNameOrId] = thumbnailData
-			clearImageUrlsDe()
+			// Add to cache (buffers against the whole page render)
+			charThumbnailLinks[characterNameOrId] = varName
 			return `var(${varName})`
 		}
 		return undefined
