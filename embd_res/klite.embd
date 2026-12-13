@@ -37903,5 +37903,7 @@ Current version indicated by LITEVER below.
 <script src="static/js/webContainerUtils.js"></script>
 <script src="static/js/hearthfireContext.js"></script>
 <script src="static/js/postSubmitHandler.js"></script>
+<script src="static/js/embedWindowUtils.js"></script>
+<script src="static/js/imagePreview.js"></script>
 <!-- EsoLite modifications end -->
 </html>

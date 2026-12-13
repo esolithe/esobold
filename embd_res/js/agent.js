@@ -2698,10 +2698,10 @@ window.interactByDuration = (elem, durationCallback) => {
   elem.addEventListener('mousedown', () => {
     startTime = new Date()
   })
-  elem.addEventListener('mouseup', () => {
+  elem.addEventListener('mouseup', (ev) => {
     let endTime = new Date(),
       duration = endTime - startTime
-    durationCallback(duration)
+    durationCallback(duration, ev?.target)
   })
 }
 
