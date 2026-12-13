@@ -1,6 +1,12 @@
 window.addEventListener("load", () => {
   interactByDuration(document.body, async (duration, elem) => {
-    if (elem.nodeName === "IMG" && duration > 500) {
+    if (duration > 500) {
+      let isImageElem = elem.nodeName === "IMG"
+      let isDivWithImageElem = elem.nodeName === "DIV" && elem.classList.contains("containAndScaleImage") && elem.closest("#chat_msg_body") !== null && elem.style?.backgroundImage.startsWith("var(--img_character_")
+      if (!isImageElem && !isDivWithImageElem)
+      {
+        return
+      }
       let isThumbnailElem = (elem.style?.backgroundImage || "").startsWith("var(--img_character")
       let imgContent;
       if (isThumbnailElem) {
