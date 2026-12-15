@@ -1343,6 +1343,9 @@ static vk_fa_tuning_params get_fa_tuning_params_scalar(const vk_device& device, 
 
     result.d_split = std::min(std::min(result.subgroup_size, 8u), D_lsb / 4);
 
+    // The scalar shader's column loop is empty if there are more thread groups than KV columns.
+    result.workgroup_size = std::min(result.workgroup_size, result.block_cols * result.d_split * result.row_split);
+
     result.shmem_staging = (device->vendor_id == VK_VENDOR_ID_NVIDIA && hsk < 256 && hsv < 256) ? 1 : 0;
 
     if (!reduce_block_rows && result.block_rows > 1 && !ggml_vk_flash_attn_scalar_shmem_support(device, result, hsk, hsv, f32acc, k_type, v_type)) {
@@ -1411,8 +1414,10 @@ static vk_fa_tuning_params get_fa_tuning_params_coopmat1(const vk_device& device
 
     // Br=32 spills registers, only prefill benefits
     // AMD proprietary driver crashes compiling the loop-indexed Qreg array
+    // Slower prefill on discrete RDNA3 except for small heads
     result.q_in_regs = result.block_rows == coopmat_block_rows && device->vendor_id == VK_VENDOR_ID_AMD && n_rows >= 64 &&
-                       device->driver_id != vk::DriverId::eAmdProprietary;
+                       device->driver_id != vk::DriverId::eAmdProprietary &&
+                       !(device->architecture == AMD_RDNA3 && !device->uma && hsk > 64);
 
     // Flipped ownership: each subgroup owns 16 Q rows.
     // uma, nvidia: K/V tiles staged in separate LDS buffers; discrete AMD GQA: K/V loaded directly from global memory.
@@ -2791,6 +2796,10 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
         bool create_aligned = true, bool pin_subgroup_to_warp = false, bool create_aligned_k_tail = false
     ) {
         GGML_ASSERT(!key.stream_k || (!key.mul_mat_id && param_count == 3 && push_constant_size == sizeof(vk_mat_mat_push_constants) && create_aligned));
+        // Legacy AMD GCN drivers can fail to compile aligned IQ4_XS matmul shaders.
+        if (!key.stream_k && key.type_a == GGML_TYPE_IQ4_XS && device->architecture == AMD_GCN && !device->fp16) {
+            create_aligned = false;
+        }
         // Non-ID matmul shaders declare the Stream-K scratch binding in all specializations.
         if (!key.mul_mat_id) {
             ++param_count;
@@ -4963,6 +4972,8 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
     ggml_vk_create_pipeline(device, device->pipeline_conv2d_dw_cwhn_f32, "conv2d_dw_cwhn_f32", conv2d_dw_cwhn_f32_len, conv2d_dw_cwhn_f32_data, "main", 3, sizeof(vk_op_conv2d_dw_push_constants), {512, 1, 1}, {}, 1);
     ggml_vk_create_pipeline(device, device->pipeline_conv2d_dw_whcn_f16_f32, "conv2d_dw_whcn_f16_f32", conv2d_dw_whcn_f16_f32_len, conv2d_dw_whcn_f16_f32_data, "main", 3, sizeof(vk_op_conv2d_dw_push_constants), {512, 1, 1}, {}, 1);
     ggml_vk_create_pipeline(device, device->pipeline_conv2d_dw_cwhn_f16_f32, "conv2d_dw_cwhn_f16_f32", conv2d_dw_cwhn_f16_f32_len, conv2d_dw_cwhn_f16_f32_data, "main", 3, sizeof(vk_op_conv2d_dw_push_constants), {512, 1, 1}, {}, 1);
+    ggml_vk_create_pipeline(device, device->pipeline_conv2d_dw_whcn_bf16_f32, "conv2d_dw_whcn_bf16_f32", conv2d_dw_whcn_bf16_f32_len, conv2d_dw_whcn_bf16_f32_data, "main", 3, sizeof(vk_op_conv2d_dw_push_constants), {512, 1, 1}, {}, 1);
+    ggml_vk_create_pipeline(device, device->pipeline_conv2d_dw_cwhn_bf16_f32, "conv2d_dw_cwhn_bf16_f32", conv2d_dw_cwhn_bf16_f32_len, conv2d_dw_cwhn_bf16_f32_data, "main", 3, sizeof(vk_op_conv2d_dw_push_constants), {512, 1, 1}, {}, 1);
 
     for (uint32_t use_push = 0; use_push < 2; ++use_push) {
         for (uint32_t i = 0; i < num_topk_moe_pipelines; ++i) {
@@ -5022,6 +5033,13 @@ static bool ggml_vk_has_rebar(const vk::PhysicalDevice & physical_device) {
 }
 
 static void ggml_vk_device_start_keepalive(vk_device& device);
+
+// Turnip on Adreno 6xx gives wrong results for the integer dot product (q8_1 matmul paths)
+// https://gitlab.freedesktop.org/mesa/mesa/-/work_items/17155
+// TODO: remove once that is fixed in Mesa
+static bool ggml_vk_integer_dot_broken(vk::DriverId driver_id, uint32_t device_id) {
+    return driver_id == vk::DriverId::eMesaTurnip && (device_id >> 24) == 6;
+}
 
 vk_device ggml_vk_get_device(size_t idx) {
     VK_LOG_DEBUG("ggml_vk_get_device(" << idx << ")");
@@ -5350,6 +5368,9 @@ vk_device ggml_vk_get_device(size_t idx) {
         device->integer_dot_mixed = shader_integer_dot_product_props.integerDotProduct4x8BitPackedMixedSignednessAccelerated;
         device->integer_dot_unsigned = shader_integer_dot_product_props.integerDotProduct4x8BitPackedUnsignedAccelerated;
         device->integer_dot_product = device->integer_dot_product && (device->integer_dot_signed || device->integer_dot_mixed);
+        if (ggml_vk_integer_dot_broken(device->driver_id, device->properties.deviceID)) {
+            device->integer_dot_product = false;
+        }
 
         device->min_imported_host_pointer_alignment = external_memory_host_props.minImportedHostPointerAlignment;
 
@@ -6324,7 +6345,8 @@ static void ggml_vk_print_gpu_info(size_t idx) {
     integer_dot_product = integer_dot_product
                        && (shader_integer_dot_product_props.integerDotProduct4x8BitPackedSignedAccelerated ||
                            shader_integer_dot_product_props.integerDotProduct4x8BitPackedMixedSignednessAccelerated)
-                       && shader_integer_dot_product_features.shaderIntegerDotProduct;
+                       && shader_integer_dot_product_features.shaderIntegerDotProduct
+                       && !ggml_vk_integer_dot_broken(driver_props.driverID, props2.properties.deviceID);
 
     coopmat_support = coopmat_support
 #if defined(GGML_VULKAN_COOPMAT_GLSLC_SUPPORT)
@@ -11373,6 +11395,12 @@ static vk_pipeline ggml_vk_op_get_pipeline(ggml_backend_vk_context * ctx, const 
                 return ctx->device->pipeline_conv2d_dw_whcn_f16_f32;
             } else if (ggml_is_contiguous_channels(src1)) {
                 return ctx->device->pipeline_conv2d_dw_cwhn_f16_f32;
+            }
+        } else if (src0->type == GGML_TYPE_BF16 && dst->type == GGML_TYPE_F32) {
+            if (ggml_is_contiguous(src1)) {
+                return ctx->device->pipeline_conv2d_dw_whcn_bf16_f32;
+            } else if (ggml_is_contiguous_channels(src1)) {
+                return ctx->device->pipeline_conv2d_dw_cwhn_bf16_f32;
             }
         }
         return nullptr;
@@ -17469,6 +17497,9 @@ void ggml_vk_graph_optimize(ggml_backend_t backend, struct ggml_cgraph * graph, 
                     graph->nodes[j]->op == GGML_OP_MUL &&
                     graph->nodes[j-1]->op == GGML_OP_RMS_NORM) {
                     for (int k = j + 1; k < std::min(j + 15, graph->n_nodes); ++k) {
+                        if (graph->nodes[k]->op == GGML_OP_ROPE && graph->nodes[k]->src[0] == graph->nodes[j]) {
+                            params->add_alloc_dep(params->user_data, graph->nodes[j-1]->src[0], graph->nodes[k]);
+                        }
                         if (graph->nodes[k]->op == GGML_OP_ROPE &&
                             graph->nodes[k]->src[0] == graph->nodes[j] &&
                             // Check that other srcs are already valid
@@ -18456,7 +18487,7 @@ static bool ggml_backend_vk_device_supports_op(ggml_backend_dev_t dev, const ggm
         case GGML_OP_TIMESTEP_EMBEDDING:
             return op->src[0]->type == GGML_TYPE_F32;
         case GGML_OP_CONV_2D_DW:
-            return (op->src[0]->type == GGML_TYPE_F32 || op->src[0]->type == GGML_TYPE_F16)
+            return (op->src[0]->type == GGML_TYPE_F32 || op->src[0]->type == GGML_TYPE_F16 || op->src[0]->type == GGML_TYPE_BF16)
                 && op->src[1]->type == GGML_TYPE_F32;
         case GGML_OP_POOL_1D:
             return ggml_is_contiguous(op->src[0]) && op->src[0]->type == GGML_TYPE_F32;
