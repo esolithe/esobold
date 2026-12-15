@@ -2049,6 +2049,13 @@ let runAgentCycle = async (agentRunState = {}) => {
                 planningPrompt += ` You must respond as ${localsettings.chatopponent.split("||$||").join(" or ")}.`
             }
 
+            /**
+             * @type {[]}
+             */
+            let firstOAIBuildMessages;
+            
+            let firstOAIBuildContext;
+
             if (!agentRunState?.planToUse && !shouldSkipPlanningStep) {
                 // Planning step: use plan_actions as the only tool
                 let planningTools = commandsToOAITools(getReasoningCommand(agentRunState, manualOverridesForEnabledCommands, isUsingWhitelist))
@@ -2066,6 +2073,8 @@ let runAgentCycle = async (agentRunState = {}) => {
                     planningPrompt
                 )
                 let planningBuild = buildOAIBaseMessages(agentRunState, planningContext, oaiPersistedMessages, [{ role: "user", content: planningPrompt }])
+                firstOAIBuildMessages = planningBuild.messages
+                firstOAIBuildContext = planningBuild.oaiContext
                 await updateAgentContextUsage(planningBuild.oaiContext, textDBResults)
                 let planningMessages = planningBuild.messages
 
@@ -2179,9 +2188,20 @@ let runAgentCycle = async (agentRunState = {}) => {
                     contextCommands,
                     promptOverview
                 )
-                let oaiBuild = buildOAIBaseMessages(agentRunState, executionContext, oaiPersistedMessages, promptOverview ? [{ role: "user", content: `Objective for this action: ${promptOverview}` }] : [])
-                await updateAgentContextUsage(oaiBuild.oaiContext, textDBResults)
-                let oaiMessages = oaiBuild.messages
+                let oaiMessages;
+                if (firstOAIBuildMessages === undefined) {
+                    let oaiBuild = buildOAIBaseMessages(agentRunState, executionContext, oaiPersistedMessages, promptOverview ? [{ role: "user", content: `Objective for this action: ${promptOverview}` }] : [])
+                    firstOAIBuildMessages = oaiBuild.messages
+                    firstOAIBuildContext = oaiBuild.oaiContext
+                    oaiMessages = oaiBuild.messages;
+                }
+                else {
+                    if (promptOverview) {
+                        oaiPersistedMessages.push({ role: "user", content: `Objective for this action: ${promptOverview}` })
+                    }
+                    oaiMessages = firstOAIBuildMessages.concat(...oaiPersistedMessages)
+                }
+                await updateAgentContextUsage(firstOAIBuildContext, textDBResults)
 
                 clearAgentStreamingDisplay()
                 let streamAccum = ""
