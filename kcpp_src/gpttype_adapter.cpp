@@ -182,6 +182,7 @@ static std::vector<float> logits;
 static std::vector<int> smartcontext;
 static float adaptive_p_weighted_sum = 0; //adaptive p sampling state vars
 static float adaptive_p_total_weight = 0;
+static float mirostat_mu = 0; //mirostat sampling state, reset to 2*tau at the start of each generation
 static std::vector<std::string> stop_sequence;
 static std::vector<int> special_stop_sequence; //for stop sequences that don't have a string representation
 static std::vector<std::string> banned_tokens;
@@ -2011,9 +2012,10 @@ void sample_tail_free(llama_token_data_array * cur_p, float z, size_t min_keep) 
     for (size_t i = 0; i < second_derivatives.size(); ++i) {
         cum_sum += second_derivatives[i];
 
-        // Check if the running sum is greater than z or if we have kept at least min_keep tokens
-        if (cum_sum > z && i >= min_keep) {
-            last_idx = i;
+        // second_derivatives[i] belongs to token i + 1, so the token at the cutoff is kept (matches the
+        // reference implementation, which centres the distribution around the cutoff)
+        if (cum_sum > z && i + 1 >= min_keep) {
+            last_idx = i + 1;
             break;
         }
     }
@@ -2555,7 +2557,6 @@ const std::vector<int> & think_start_seq, const std::vector<int> & think_end_seq
 
     if (mirostat == 1 || mirostat == 2)
     {
-        static float mirostat_mu = 2.0f * mirostat_tau;
         const int mirostat_m = 100;
         sample_rep_pen(n_ctx, rep_pen_range, rep_pen, rep_pen_slope, presence_penalty, &candidates_p);
         sample_temperature(&candidates_p, temp, smoothing_factor, smoothing_curve);
@@ -7797,6 +7798,7 @@ generation_outputs gpttype_generate(const generation_inputs inputs)
     kcpp_data->adaptive_decay = inputs.adaptive_decay;
     kcpp_data->reasoning_budget = inputs.reasoning_budget;
 
+    mirostat_mu = 2.0f * kcpp_data->mirostat_tau;
     adaptive_p_weighted_sum = 0;
     adaptive_p_total_weight = 0;
     if(kcpp_data->adaptive_target > 0.0f && kcpp_data->adaptive_decay<1.0f)

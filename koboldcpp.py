@@ -83,9 +83,11 @@ default_autoswap_threshold = 256
 overridekv_max = 16
 default_autofit_padding = 1024
 lora_filenames_max = 10
+image_prompt_max = 3000 #for now, limit sd image gen prompts to 3000 bytes
 queue_concurrent_limit = 10
 swa_padding_default = 0
 default_reqtimeout = 600 # 10 min default
+KEEPALIVE_BYTES = 512
 default_maxctx = 16384
 
 
@@ -272,17 +274,24 @@ default_rpc_port = 5551
 thinkformats = [{"start":"<|channel|>analysis<|message|>","end":"<|start|>assistant<|channel|>final<|message|>"},
                 {"start":" to=self<|message|>","end":"<|eom|><|start|>assistant"},
                 {"start":"<think>","end":"</think>"},
+                {"start":"<ifm|think>","end":"</ifm|think>"},
+                {"start":"<ifm|think_fast>","end":"</ifm|think>"},
+                {"start":"<ifm|think_faster>","end":"</ifm|think>"},
+                {"start":"<ifm|think_fast>","end":"</ifm|think_fast>"},
+                {"start":"<ifm|think_faster>","end":"</ifm|think_faster>"},
                 {"start":"<seed:think>","end":"</seed:think>"},
                 {"start":"<|START_THINKING|>","end":"<|END_THINKING|>"},
                 {"start":"<|channel>thought","end":"<channel|>"},
                 {"start":"[THINK]","end":"[/THINK]"},
                 {"start":"<|content_thinking|>","end":"<|end_message|>","shared_end":True}]
 tool_call_pairs = [ #third element is optional str to match in chat template before we use this pair, fourth element is whether its stream-handleable
+    ("<ifm|tool_calls>", "</ifm|tool_calls>", None, True), # K2 Horizon
     ("<tool_call>", "</tool_call>", None, True), #qwen, glm
     ("<seed:tool_call>", "</seed:tool_call>", None, True), #seed oss
     ("<|tool_call_begin|>", "<|tool_call_end|>", None, True), #kimi
     ("<｜tool▁call▁begin｜>", "<｜tool▁call▁end｜>", None, True), #deepseek
     ("<minimax:tool_call>", "</minimax:tool_call>", None, True), #minimax
+    ('<function name="', "</function>", '<param name="', True), # MiniCPM5
     ("<|tool_call>", "<tool_call|>", None, True), #gemma4
     ("<|end|><|start|>assistant<|channel|>commentary to=", "", None, False), #gpt-oss
     ("<|tool_call_start|>", "<|tool_call_end|>", "CONTINUE_FINAL_MESSAGE_TAG", True), #lfm2.5
@@ -292,6 +301,9 @@ tool_call_pairs = [ #third element is optional str to match in chat template bef
     ("<|content_invoke_tool_json|>", "<|end_message|>", None, True), #inkling
     ("[TOOL_CALLS]", "", None, True), #devstral, mistral
 ]
+
+# Grouped calls start streaming suppression at the wrapper, but parse each inner call.
+tool_call_inner_tags = {"<ifm|tool_calls>": ("<ifm|tool_call>", "</ifm|tool_call>")}
 
 address_header_formats = [
     {
@@ -2991,6 +3003,8 @@ def sd_build_load_payload(model_filename,vae_filename,llm_filename,clip1_filenam
         lora_cache   = 1 << 4 if imglora_cached else 0 # cache the preloaded LoRAs
         lora_apply_mode = lora_dynamic | lora_cache
 
+    max_vram = str((args.sdvramlimit/1024.0) if args.sdvramlimit > 0 else '')
+
     # None/"" means default value
     return {
         "model_filename": model_filename,
@@ -3011,8 +3025,9 @@ def sd_build_load_payload(model_filename,vae_filename,llm_filename,clip1_filenam
         "clip2_filename": clip2_filename,
         "photomaker_filename": photomaker_filename,
         "upscaler_filename": upscaler_filename,
-        "max_vram": str((args.sdvramlimit/1024.0) if args.sdvramlimit > 0 else ''),
+        "max_vram": max_vram,
         "auto_fit": False,
+        "eager_load": max_vram == '',
         "img_hard_limit": args.sdclamped,
         "img_soft_limit": args.sdclampedsoft,
         "lora_apply_mode": lora_apply_mode,
@@ -3166,7 +3181,7 @@ def gendefaults_parse_meta_field(value):
         'cache-option': 'cache_options',
         'cache_option': 'cache_options',
         'extra-sample-args': 'extra_sample_args',
-        'ref-image-args': 'ref_image_args',
+        'img2img-fallback': 'img2img_fallback',
     }
     parsed = parse_json_object(value, 'gendefaults') or {}
     result = {}
@@ -3307,9 +3322,6 @@ def sdcpp_native_to_genparams(request):
     sample = sample if isinstance(sample, dict) else {}
     guidance = sample.get('guidance') or {}
     guidance = guidance if isinstance(guidance, dict) else {}
-    ref_image_args = request.get('ref_image_args') or ''
-    if request.get('increase_ref_index'):
-        ref_image_args = ','.join(x for x in (ref_image_args, 'ref_index_mode=increase') if x)
     return {
         'prompt': str(request.get('prompt') or ''),
         'negative_prompt': str(request.get('negative_prompt') or ''),
@@ -3322,7 +3334,7 @@ def sdcpp_native_to_genparams(request):
         'mask': request.get('mask_image') or '',
         'extra_images': request.get('ref_images') or [],
         'lora': request.get('lora') or [],
-        'ref_image_args': ref_image_args,
+        'img2img_fallback': request.get('img2img_fallback', True),
         'sampler_name': sample.get('sample_method', 'default'),
         'scheduler': sample.get('scheduler', 'default'),
         'steps': sample.get('sample_steps', 20),
@@ -3398,7 +3410,10 @@ def sd_build_gen_payload(genparams):
     negative_prompt = genparams.get("negative_prompt", "")
     def build_prompt(prompt, forced):
         # truncate before the forced prompt to ensure it can't be "pushed away" by long inputs
-        prompt = prompt.encode('utf-8')[:3000].decode("UTF-8", errors='ignore') #for now, limit sd image gen prompts to 3000 chars
+        prompt = prompt.encode('utf-8')[:image_prompt_max].decode("UTF-8", errors='ignore')
+        forced = forced.strip()
+        if not forced:
+            return prompt
         return ", ".join([prompt, forced])
     prompt = build_prompt(prompt, forced_posprompt)
     negative_prompt = build_prompt(negative_prompt, forced_negprompt)
@@ -3428,7 +3443,7 @@ def sd_build_gen_payload(genparams):
     scheduler = (genparams.get("scheduler") or "default").lower()
     custom_sigmas = genparams.get("custom_sigmas") or cached_sd_custom_sigmas.get(scheduler)
     extra_sample_args = str(genparams.get("extra_sample_args") or "")
-    ref_image_args = str(genparams.get("ref_image_args") or "").strip()
+    img2img_fallback = tryparseint(genparams.get("img2img_fallback", True), 1)
     clip_skip = tryparseint(genparams.get("clip_skip", None), None)
     if clip_skip is not None and clip_skip <= 0:
         clip_skip = None # 0/-1 mean "not set": omit the key
@@ -3499,7 +3514,7 @@ def sd_build_gen_payload(genparams):
         "scheduler": scheduler if scheduler != "default" else None,
         "eta": eta,
         "extra_sample_args": extra_sample_args,
-        "ref_image_args": ref_image_args,
+        "img2img_fallback": bool(img2img_fallback),
         "clip_skip": clip_skip,
         "vid_req_frames": vid_req_frames,
         "vid_fps": vid_fps,
@@ -5139,6 +5154,7 @@ def toolcall_to_normalized_json(text,start_tag,end_tag,required_match_txt): #con
             return text
         fn_name = fn_match.group(1).strip()
         # Extract all key/value pairs
+        prefix = re.escape(prefix)
         keys = re.findall(fr"<{prefix}_key>(.*?)</{prefix}_key>", text, re.DOTALL)
         values = re.findall(fr"<{prefix}_value>(.*?)</{prefix}_value>", text, re.DOTALL)
         params = {}
@@ -5296,7 +5312,7 @@ def toolcall_to_normalized_json(text,start_tag,end_tag,required_match_txt): #con
     if check_ok and len(check_ok)>0:
         return text #is valid JSON or parsable
 
-    for prefix in ("arg", "param"): # GLM and Xing tagged arguments
+    for prefix in ("arg", "param", "ifm|arg"):
         if f"<{prefix}_key>" in text and f"<{prefix}_value>" in text:
             return parse_tagged_arguments(text, prefix)
 
@@ -5388,6 +5404,7 @@ def repack_toolcall_tags(text: str, original_tools:list):
     for start, end, required_match_txt, streamhandled in tool_call_pairs:
         if required_match_txt and cached_chat_template and required_match_txt not in cached_chat_template:
             continue
+        start, end = tool_call_inner_tags.get(start, (start, end))
         pattern=""
         if end:
             pattern = re.escape(start) + r"(.*?)" + re.escape(end)
@@ -10192,9 +10209,9 @@ class KcppServerRequestHandler(http.server.SimpleHTTPRequestHandler):
                         "done": False,
                     }
                     packet = json.dumps(keepalive).encode()
-                    self.wfile.write(packet + (b' ' * max(1, 2047 - len(packet))) + b'\n')
+                    self.wfile.write(packet.ljust(KEEPALIVE_BYTES - 1) + b'\n')
                 else: # OpenAI and Anthropic use SSE; comments are client-invisible
-                    self.wfile.write(b': keepalive' + (b' ' * 2035) + b'\n\n')
+                    self.wfile.write(b': keepalive'.ljust(KEEPALIVE_BYTES - 2) + b'\n\n')
                 self.wfile.flush()
         except OSError:
             self.close_connection = True
@@ -10419,7 +10436,7 @@ class KcppServerRequestHandler(http.server.SimpleHTTPRequestHandler):
                                             sync_potential_toolcall_splitmatch = tool_segment_tag
                                             genparams['sync_toolcall_potential_triggered'] = True #if tool calls is triggered, rest will be sync fake streaming. we'll buffer it for later
 
-                                need_split_final_msg = True if (currfinishreason is not None and streamDone and tokenStr!="") else False
+                                need_split_final_msg = api_format != 8 and currfinishreason is not None and streamDone and tokenStr != ""
 
                                 # Hack for lcppui reasoning_content for thinking models
                                 delta = {'role': 'assistant'}
@@ -10979,7 +10996,7 @@ class KcppServerRequestHandler(http.server.SimpleHTTPRequestHandler):
                 if start_fn:
                     start_fn()
                     start_fn = None
-                self.wfile.write(b' ' * 2047 + b'\n')
+                self.wfile.write(b' ' * (KEEPALIVE_BYTES - 1) + b'\n')
                 self.wfile.flush()
         except OSError:
             if cancel_fn:
@@ -13505,6 +13522,22 @@ Change Mode<br>
                                 except Exception:
                                     toolsdata_res = []
 
+                            # Replace a truncated tool attempt without replaying its buffered arguments or reasoning.
+                            if genparams.get('sync_toolcall_potential_triggered', False) and not toolsdata_res:
+                                if api_format == 4:
+                                    hit_limit = gendat['choices'][0]['finish_reason'] == "length"
+                                elif api_format == 7:
+                                    hit_limit = gendat.get("done_reason") == "length"
+                                else:
+                                    hit_limit = gendat.get("stop_reason") == "max_tokens"
+                                if hit_limit:
+                                    content_text = (
+                                        "[An attempted tool call failed: Output token limit exceeded before the tool call "
+                                        "was completed. No tool was executed. Retry with shorter arguments "
+                                        "or split the operation into smaller tool calls.]"
+                                    )
+                                    reasoning_text = ""
+
                             if api_format == 7: # Ollama fake-stream for tool calls
                                 created_at = str(datetime.now(timezone.utc).isoformat())
                                 if not content_text and genparams.get('sync_toolcall_stream_ineligible', False):
@@ -13531,8 +13564,6 @@ Change Mode<br>
                                     self.wfile.write(f'event: content_block_stop\ndata: {json.dumps({"type":"content_block_stop","index":block_index})}\n\n'.encode())
                                     block_index += 1
 
-                                # optional leading text (content that arrived before the tool tag)
-                                content_text = genparams.get('sync_toolcall_extra_content', "")
                                 if genparams.get('sync_toolcall_stream_ineligible', False):
                                     content_text = ''.join(block.get('text', '') for block in gendat['content'] if block['type'] == 'text')
 
@@ -15493,7 +15524,7 @@ def show_gui():
     # context size
     context_slider, _, _ = makeslider(context_tab, "Context Size:",contextsize_text, context_var, 18, width=280, set=default_contextsize_index,tooltip="What is the maximum context size to support. Model specific. You cannot exceed it.\nLarger contexts require more memory, and not all models support it.")
     context_var.trace_add("write", changed_gpulayers_estimate)
-    makelabelentry(context_tab, "Default Gen Amt:", defaultgenamt_var, row=20, padx=(120), singleline=True, tooltip="How many tokens to generate by default, if not specified. Must be smaller than context size. Usually, your frontend GUI will override this.")
+    makelabelentry(context_tab, "Default Gen Amt:", defaultgenamt_var, row=20, padx=(120), singleline=True, tooltip="How many tokens to generate by default, if not specified. Automatically limited based on context size and prompt length. Frontends can override this default.")
     makelabelentry(context_tab, "Prompt Limit:", genlimit_var, row=20, padx=(300), singleline=True, tooltip="If set, restricts max output tokens to this limit regardless of API request. Set to 0 to disable.",labelpadx=(210))
     makelabelentry(context_tab, "Default Params:", gen_defaults_var, row=21, width=200, padx=(110), singleline=True, tooltip='Set default generation parameters for incoming API payloads.\nSpecified as JSON fields: {"KEY1":"VALUE1", "KEY2":"VALUE2"...}')
     makecheckbox(context_tab, "Override", gen_defaults_overwrite_var, row=21,padx=(330), tooltiptxt="Allow the gendefaults parameters to overwrite the original value in API payloads.")
@@ -18351,34 +18382,24 @@ def resolve_huggingface_xet_url(input_url):
         return resolved_url
     return input_url
 
-def downloader_internal(input_url, output_filename, capture_output, min_file_size=64): # 64 bytes required by default
+def downloader_internal(input_url, output_filename, capture_output, min_file_size=64, *, auto_filename=False):
     print(f"Download directory argument: {args.downloaddir}")
     download_dir_path = args.downloaddir
-    if "https://huggingface.co/" in input_url and "/blob/main/" in input_url:
-        input_url = input_url.replace("/blob/main/", "/resolve/main/")
+    if input_url.startswith("https://huggingface.co/") and "/blob/main/" in input_url:
+        hf_url = urllib.parse.urlsplit(input_url)
+        input_url = hf_url._replace(path=hf_url.path.replace("/blob/main/", "/resolve/main/", 1)).geturl()
     if download_dir_path:
         print(f"Download directory: {download_dir_path}")
         download_dir_path = os.path.abspath(download_dir_path)
         print(f"Download directory (resolved): {download_dir_path}")
         os.makedirs(download_dir_path, exist_ok=True)
-    if output_filename != "auto" and download_dir_path and not os.path.isabs(output_filename):
+    if download_dir_path and not os.path.isabs(output_filename):
         output_filename = os.path.join(download_dir_path, output_filename)
-    if output_filename == "auto":
-        filename = os.path.basename(input_url).split('?')[0].split('#')[0]
-        if download_dir_path:
-            output_filename = os.path.join(download_dir_path, filename)
-        else:
-            cwd = os.getcwd()
-            non_writable = False
-            if os.name == "nt":
-                parts = [p.lower() for p in os.path.normpath(cwd).split(os.sep)]
-                if "windows" in parts and ("system32" in parts or "syswow64" in parts):
-                    non_writable = True
-            if not non_writable:
-                output_filename = filename
-            else:
-                exe_dir = os.path.dirname(sys.executable) if getattr(sys, 'frozen', False) else getdirpath()
-                output_filename = os.path.join(exe_dir, filename)
+    elif auto_filename and os.name == "nt":
+        parts = os.path.normpath(os.getcwd()).lower().split(os.sep)
+        if "windows" in parts and ("system32" in parts or "syswow64" in parts):
+            exe_dir = os.path.dirname(sys.executable) if getattr(sys, 'frozen', False) else getdirpath()
+            output_filename = os.path.join(exe_dir, output_filename)
     print(f"Downloading model to: {output_filename}")
     incomplete_dl_exist = (os.path.exists(output_filename+".aria2") and os.path.getsize(output_filename+".aria2") > 16)
     if os.path.exists(output_filename) and os.path.getsize(output_filename) > min_file_size and not incomplete_dl_exist:
@@ -18441,29 +18462,29 @@ def downloader_internal(input_url, output_filename, capture_output, min_file_siz
 
 
 def download_model_from_url(url, permitted_types=[".gguf",".safetensors", ".ggml", ".bin"], min_file_size=64,handle_multipart=False):
-    if url and url!="":
-        if url.endswith("?download=true"):
-            url = url.replace("?download=true","")
-        end_ext_ok = False
-        for t in permitted_types:
-            if url.endswith(t):
-                end_ext_ok = True
-                break
-        if ((url.startswith("http://") or url.startswith("https://")) and end_ext_ok):
-            dlfile = downloader_internal(url, "auto", False, min_file_size)
-            if handle_multipart and "-00001-of-00" in url: #handle multipart files up to 9 parts
-                match = re.search(r'-(\d{5})-of-(\d{5})\.', url)
-                if match:
-                    total_parts = int(match.group(2))
-                    if total_parts > 1 and total_parts <= 999:
-                        current_part = 1
-                        base_url = url
-                        for part_num in range(current_part + 1, total_parts + 1):
-                            part_str = f"-{part_num:05d}-of-{total_parts:05d}"
-                            new_url = re.sub(r'-(\d{5})-of-(\d{5})', part_str, base_url)
-                            downloader_internal(new_url, "auto", False, min_file_size)
-            return dlfile
-    return None
+    if not url or not url.startswith(("http://", "https://")):
+        return None
+    try:
+        parts = urllib.parse.urlsplit(url)
+    except ValueError:
+        return None
+
+    # Validate the exact name passed to the downloader, independent of query and fragment.
+    directory, _, filename = parts.path.rpartition("/")
+    if not parts.hostname or not filename.endswith(tuple(permitted_types)):
+        return None
+    if re.search(r'[\\:\x00-\x1f]', filename):
+        return None
+
+    dlfile = downloader_internal(url, filename, False, min_file_size, auto_filename=True)
+    if handle_multipart:
+        match = re.search(r'-00001-of-(00[0-9]{3})(\.[^.]+)$', filename)
+        if match:
+            for part_num in range(2, int(match.group(1)) + 1):
+                part_name = filename[:match.start()] + f"-{part_num:05d}-of-{match.group(1)}{match.group(2)}"
+                part_url = parts._replace(path=directory + "/" + part_name).geturl()
+                download_model_from_url(part_url, permitted_types, min_file_size)
+    return dlfile
 
 def analyze_gguf_model(args,filename):
     try:
@@ -19948,8 +19969,8 @@ def kcpp_main_process(launch_args, g_memory=None, gui_launcher=False):
         global maxctx
         maxctx = args.contextsize
 
-    args.defaultgenamt = max(64, min(args.defaultgenamt, 32768))
-    args.defaultgenamt = min(args.defaultgenamt, maxctx / 2)
+    args.defaultgenamt = max(64, args.defaultgenamt)
+    args.defaultgenamt = min(args.defaultgenamt, maxctx - calculate_min_remain_hardlimit(maxctx, 0))
 
     #this uses the true port instead of the displayport, because we dont want to shut down a router
     if start_server and args.singleinstance and is_port_in_use(args.port):
@@ -20783,7 +20804,7 @@ if __name__ == '__main__':
     advparser.add_argument("--chatcompletionsadapter", metavar=('[filename]'), help="Select an optional ChatCompletions Adapter JSON file to force custom instruct tags.", default="AutoGuess")
     advparser.add_argument("--cli", help="Runs interactive terminal chat without an HTTP server. With --agent, runs the agent in this terminal using a loopback HTTP server.", action='store_true')
     advparser.add_argument("--debugmode", help="Shows additional debug info in the terminal. Levels: -1 (Horde-quiet, suppresses non-essential prints; auto-applied when Horde args are set), 0 (default, normal output), 1 (verbose: extra slot/cache info, larger print buffers, retains horde-debug prefix). Passing the flag without a value implies 1.", nargs='?', const=1, type=int, default=0)
-    advparser.add_argument("--defaultgenamt", help="How many tokens to generate by default, if not specified. Must be smaller than context size. Usually, your frontend GUI will override this.", type=check_range(int,64,32768), default=default_genlen)
+    advparser.add_argument("--defaultgenamt", help="How many tokens to generate by default, if not specified. Automatically limited based on context size and prompt length. Frontends can override this default.", type=check_range(int,64,262144), default=default_genlen)
     advparser.add_argument("--device", "-dev", metavar=('<dev1,dev2,..>'), help="Set llama.cpp compatible device selection override. Comma separated. Overrides normal device choices.", default="")
     advparser.add_argument("--downloaddir", metavar=('[directory]'), help="Specify a directory that models will be downloaded to or searched from, if unset uses the working directory.", default="")
     advparser.add_argument("--draftamount","--draft-max","--draft-n","--spec-draft-n-max", metavar=('[tokens]'), help="How many tokens to draft per chunk before verifying results", type=int, default=default_draft_amount)
