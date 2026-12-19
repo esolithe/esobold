@@ -1,3 +1,232 @@
+    {"ace_music", R"AUDIOCPP_SPEC({
+  "schema_version": 1,
+  "family": "ace_music",
+  "display_name": "ACE Music V1 Flash",
+  "description": "Text-conditioned music and singing with a looped hybrid language model, flow-matching DiT and stereo spectral decoder.",
+  "category": "audio_generation",
+  "status": "experimental",
+  "tasks": [
+    "music"
+  ],
+  "modes": [
+    "offline"
+  ],
+  "languages": [
+    "auto"
+  ],
+  "options": {
+    "request": [
+      {
+        "name": "stop_after",
+        "type": "enum",
+        "description": "Return a render plan or complete the song.",
+        "values": ["semantic", "audio"],
+        "default": "audio",
+        "required": false
+      },
+      {
+        "name": "lyrics",
+        "type": "string",
+        "description": "Lyrics with optional section labels; empty selects instrumental music.",
+        "required": false
+      },
+      {
+        "name": "duration_sec",
+        "type": "float",
+        "description": "Requested music duration in seconds.",
+        "min": 0.08,
+        "max": 600,
+        "default": 30,
+        "required": false
+      },
+      {
+        "name": "language",
+        "type": "string",
+        "description": "Lyric language code; auto uses the model's plan, with zxx for instrumental music.",
+        "default": "auto",
+        "required": false
+      },
+      {
+        "name": "generate_score",
+        "type": "bool",
+        "description": "Generate an ABC score before the music-token stage.",
+        "default": false,
+        "required": false
+      },
+      {
+        "name": "seed",
+        "type": "int",
+        "description": "Generation seed.",
+        "min": 0,
+        "max": 4294967295,
+        "default": 42,
+        "required": false
+      },
+      {
+        "name": "num_inference_steps",
+        "type": "int",
+        "description": "Flow solver intervals.",
+        "min": 1,
+        "default": 15,
+        "required": false
+      },
+      {
+        "name": "sampler_mode",
+        "type": "enum",
+        "description": "Flow integration method.",
+        "values": [
+          "euler",
+          "ab3"
+        ],
+        "default": "ab3",
+        "required": false
+      },
+      {
+        "name": "loop_depth",
+        "type": "int",
+        "description": "Number of visits to the shared language-model core, each with independent cache state.",
+        "min": 1,
+        "max": 3,
+        "default": 2,
+        "required": false
+      }
+    ],
+    "session": [
+      {
+        "name": "mem_saver",
+        "type": "bool",
+        "description": "Shortcut for CPU text encoding and waveform decoder tiles capped at 64 latent frames.",
+        "default": false,
+        "required": false
+      },
+      {
+        "name": "decoder_tile_frames",
+        "type": "int",
+        "description": "Waveform decoder tile length in latent frames, including its 32-frame context overlap. Smaller tiles reduce activation memory. mem_saver caps this value at 64.",
+        "min": 33,
+        "max": 128,
+        "default": 128,
+        "required": false
+      },
+      {
+        "name": "weight_type",
+        "type": "enum",
+        "description": "Weight storage; native retains package precision.",
+        "preset": "weight_type_full",
+        "default": "native",
+        "required": false
+      }
+    ],
+    "load": []
+  },
+  "package_defaults": {
+    "download": {
+      "kind": "huggingface_snapshot",
+      "repo": "audio-cpp/ACE-Music-V1-Flash-GGUF",
+      "revision": "main",
+      "gated": false
+    }
+  },
+  "packages": [
+    {
+      "id": "ace_music_v1_flash_q8_0",
+      "display_name": "ACE Music V1 Flash Q8_0",
+      "format": "gguf",
+      "precision": "q8_0",
+      "target_directory": "ACE-Music-V1-Flash-GGUF",
+      "files": [
+        "ace-music-v1-flash-q8_0.gguf"
+      ],
+      "default": true
+    },
+    {
+      "id": "ace_music_v1_flash_q4_0",
+      "display_name": "ACE Music V1 Flash Q4_0",
+      "format": "gguf",
+      "precision": "q4_0",
+      "target_directory": "ACE-Music-V1-Flash-GGUF",
+      "files": [
+        "ace-music-v1-flash-q4_0.gguf"
+      ]
+    },
+    {
+      "id": "ace_music_v1_flash_f16",
+      "display_name": "ACE Music V1 Flash F16",
+      "format": "gguf",
+      "precision": "f16",
+      "target_directory": "ACE-Music-V1-Flash-GGUF",
+      "files": [
+        "ace-music-v1-flash-f16.gguf"
+      ]
+    }
+  ],
+  "dependencies": [],
+  "capabilities": {
+    "music": [
+      "instrumental",
+      "lyrics"
+    ]
+  },
+  "ui": {
+    "recommended_package": "ace_music_v1_flash_q8_0",
+    "tags": [
+      "Music",
+      "GGUF"
+    ],
+    "docs": [
+      "docs/models/ace_music.md"
+    ]
+  },
+  "sources": [
+    {
+      "format": "gguf",
+      "roots": {
+        "model": ".",
+        "weights": "$gguf"
+      },
+      "files": {
+        "config": "model:config.json",
+        "language_config": "model:lyric_language.json",
+        "lm_config": "model:lm/config.json",
+        "lm_tokenizer": "model:lm/tokenizer.json",
+        "lm_tokenizer_config": "model:lm/tokenizer_config.json",
+        "loop_config": "model:lm/loop/config.json",
+        "dit_config": "model:dit/config.json",
+        "dit_tokenizer": "model:dit/tokenizer/tokenizer.json",
+        "dit_tokenizer_config": "model:dit/tokenizer/tokenizer_config.json",
+        "decoder_config": "model:decoder/config.json"
+      },
+      "tensors": {
+        "lm": {
+          "source": "weights:",
+          "prefix": "lm"
+        },
+        "loop": {
+          "source": "weights:",
+          "prefix": "loop"
+        },
+        "dit": {
+          "source": "weights:",
+          "prefix": "dit"
+        },
+        "decoder": {
+          "source": "weights:",
+          "prefix": "decoder"
+        },
+        "language": {
+          "source": "weights:",
+          "prefix": "language"
+        }
+      }
+    }
+  ],
+  "runtime": {
+    "tags": [
+      "gguf"
+    ]
+  }
+}
+)AUDIOCPP_SPEC"},
     {"audio8_asr", R"AUDIOCPP_SPEC({
   "family": "audio8_asr",
   "display_name": "Audio8-ASR-0.1B",
@@ -4471,7 +4700,7 @@
         "config": "model:config.json",
         "generation_config": "model:generation_config.json",
         "tokenizer_config": "model:tokenizer_config.json"
-      },
+)AUDIOCPP_SPEC" R"AUDIOCPP_SPEC(      },
       "optional_files": {
         "preprocessor_config": "model:preprocessor_config.json",
         "processor_config": "model:processor_config.json",
@@ -4479,7 +4708,7 @@
         "chat_template_jinja": "model:chat_template.jinja",
         "vocab": "model:vocab.json",
         "merges": "model:merges.txt",
-)AUDIOCPP_SPEC" R"AUDIOCPP_SPEC(        "tokenizer_json": "model:tokenizer.json"
+        "tokenizer_json": "model:tokenizer.json"
       },
       "tensors": {
         "weights": "model:model.safetensors"
@@ -6046,6 +6275,207 @@
       },
       "tensors": {
         "weights": "model:ggml/supertonic.safetensors"
+      }
+    }
+  ]
+}
+)AUDIOCPP_SPEC"},
+    {"tiny_voca", R"AUDIOCPP_SPEC({
+  "schema_version": 1,
+  "family": "tiny_voca",
+  "display_name": "tiny-voca",
+  "description": "A 4.5M-parameter English text-to-speech model with two voices and its own phonemizer (dizione). No external phonemizer is needed.",
+  "category": "tts",
+  "status": "community",
+  "tasks": [
+    "tts"
+  ],
+  "modes": [
+    "offline"
+  ],
+  "languages": [
+    "en"
+  ],
+  "runtime": {
+    "tags": [
+      "gguf"
+    ]
+  },
+  "capabilities": {
+    "tts": [
+      "built_in_voices",
+      "long_form"
+    ]
+  },
+  "options": {
+    "request": [
+      {
+        "name": "voice_id",
+        "type": "enum",
+        "description": "Built-in voice: M2 (male) or F2 (female).",
+        "values": [
+          "M2",
+          "F2"
+        ],
+        "required": false,
+        "default": "M2"
+      },
+      {
+        "name": "speed",
+        "type": "float",
+        "description": "Speech speed multiplier; larger values produce faster speech.",
+        "required": false,
+        "min": 0.25,
+        "max": 4.0,
+        "default": 1.0
+      },
+      {
+        "name": "semitone_shift",
+        "type": "int",
+        "description": "Pitch shift in whole semitones; 0 leaves the voice as it is.",
+        "required": false,
+        "min": -24,
+        "max": 24,
+        "default": 0
+      },
+      {
+        "name": "language",
+        "type": "string",
+        "description": "Language of the text. The model reads English only: en, en-us or English.",
+        "required": false,
+        "default": "en"
+      },
+      {
+        "name": "pitch_shift",
+        "type": "float",
+        "description": "Fine pitch shift, added to semitone_shift, in units of the natural log of the pitch: 0.0578 is one semitone, 0.693 one octave.",
+        "required": false,
+        "min": -1.4,
+        "max": 1.4,
+        "default": 0.0
+      },
+      {
+        "name": "pitch_range",
+        "type": "float",
+        "description": "Scales pitch movement around the mean; 1 leaves it as predicted, larger values are livelier.",
+        "required": false,
+        "min": 0.0,
+        "max": 3.0,
+        "default": 1.0
+      },
+      {
+        "name": "seed",
+        "type": "int",
+        "description": "Seed of the noise in the voice; the same seed gives the same audio. Default 0.",
+        "required": false,
+        "min": 0,
+        "default": 0
+      },
+      {
+        "name": "text_chunk_mode",
+        "type": "enum",
+        "description": "Long-form text chunking mode.",
+        "values": [
+          "default",
+          "tag_aware",
+          "japanese",
+          "endline"
+        ],
+        "required": false,
+        "default": "default"
+      },
+      {
+        "name": "text_chunk_size",
+        "type": "int",
+        "description": "Maximum Unicode codepoints per long-form chunk.",
+        "required": false,
+        "min": 1,
+        "default": 400
+      }
+    ],
+    "session": [],
+    "load": []
+  },
+  "package_defaults": {
+    "download": {
+      "kind": "huggingface_snapshot",
+      "repo": "n4ze3m/tiny-voca",
+      "revision": "main",
+      "gated": false
+    }
+  },
+  "packages": [
+    {
+      "id": "tiny_voca_orig",
+      "display_name": "tiny-voca Original-Dtype GGUF",
+      "default": true,
+      "format": "gguf",
+      "precision": "orig",
+      "target_directory": "tiny-voca-GGUF",
+      "files": [
+        "gguf/tiny-voca-orig.gguf"
+      ],
+      "strip_prefix": "gguf"
+    }
+  ],
+  "dependencies": [],
+  "ui": {
+    "recommended_package": "tiny_voca_orig",
+    "tags": [
+      "TTS",
+      "GGUF"
+    ],
+    "builtin_voices": [
+      "M2",
+      "F2"
+    ],
+    "default_voice": "M2",
+    "docs": [
+      "docs/models/tiny_voca.md",
+      "docs/tts.md",
+      "docs/gguf.md"
+    ]
+  },
+  "sources": [
+    {
+      "format": "gguf",
+      "roots": {
+        "model": ".",
+        "weights": "$gguf"
+      },
+      "files": {
+        "config": "model:config.json",
+        "lexicon": "model:phonemizer/lexicon.tsv",
+        "align": "model:phonemizer/align.json",
+        "g2p": "model:phonemizer/g2p.json",
+        "homographs": "model:phonemizer/homographs.json"
+      },
+      "tensors": {
+        "weights": {
+          "source": "weights:",
+          "prefix": "model"
+        },
+        "g2p_weights": {
+          "source": "weights:",
+          "prefix": "g2p"
+        }
+      }
+    },
+    {
+      "format": "safetensors",
+      "roots": {
+        "model": "."
+      },
+      "files": {
+        "config": "model:config.json",
+        "lexicon": "model:phonemizer/lexicon.tsv",
+        "align": "model:phonemizer/align.json",
+        "g2p": "model:phonemizer/g2p.json",
+        "homographs": "model:phonemizer/homographs.json"
+      },
+      "tensors": {
+        "weights": "model:model.safetensors",
+        "g2p_weights": "model:g2p.safetensors"
       }
     }
   ]

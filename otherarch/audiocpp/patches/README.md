@@ -60,5 +60,16 @@ patches listed here. Recheck these after every run of `sync-audiocpp.ps1`.
     every platform. This avoids an otherwise unnecessary Android `liblog`
     dependency while preserving protobuf diagnostics in Termux.
 
+20. `include/engine/framework/runtime/cache_slots.h` includes the five-line
+    `for_each_value` helper from Audio.cpp f79c8806 for tiny-voca graph cache
+    accounting. Preserve it during a shared framework refresh.
+
+21. `ace_music.patch` is replayed automatically for the separately pinned
+    ACE Music slice. It adapts Gated DeltaNet state views, FP16 cache writes,
+    timestep conditioning, tiled convolutions and the offline planner/render
+    contract. Both text towers reuse the model-local Qwen3.5 hybrid stack.
+    Windows uses one inverse FFT thread to avoid a worker-pool deadlock
+    during DLL teardown. The graph owner lives under `compat/`.
+
 Do not add KCPP adapter behavior to upstream-owned files. Put it in the parent
 directory so upstream refreshes remain reviewable.
