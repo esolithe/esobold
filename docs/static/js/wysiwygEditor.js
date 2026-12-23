@@ -129,8 +129,8 @@ let enableNewEditor = () => {
     }))
     rawButton.dispatchEvent(new CustomEvent("mouseup", { target: rawButton }))
 
-    render_gametext = (save, forceScroll) => {
-        renderGameTextRef(save, forceScroll)
+    render_gametext = async (save, forceScroll) => {
+        await renderGameTextRef(save, forceScroll)
         let isEditable = gameText.contentEditable === "true"
         if (isEditable) {
             removeChoiceContainer()

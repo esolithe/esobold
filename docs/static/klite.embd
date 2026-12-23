@@ -6846,21 +6846,35 @@ Current version indicated by LITEVER below.
 			charData.name = originalCharacterName;
 			if (!!data)
 			{
-				bufferToBase64(data).then(async (b64) => {
+				return bufferToBase64(data).then(async (b64) => {
 					let b64Url = `data:image/png;base64,${b64}`
 					let dataUrl = await generateThumbnail(b64Url, [256, 256])
+					let thumbnailHash = undefined
+					if (typeof window?.registerThumbnailDataUrl === "function") {
+						thumbnailHash = await window.registerThumbnailDataUrl(dataUrl)
+					}
 					let dataToSave = {
 						id: characterId,
 						name: charName,
 						data: charData,
-						image: b64Url
+						image: b64Url,
+						thumbnail: dataUrl,
+						thumbnailHash: thumbnailHash,
+						hasTriedFallbackThumbnailGen: false
 					}
 					await indexeddb_save(getCharacterStorageKey(characterId), JSON.stringify(dataToSave))
-					upsertCharacterMetadata({ id: characterId, name: charName, thumbnail: dataUrl, type: "Character" })
+					if (!!thumbnailHash) {
+						upsertCharacterMetadata({ id: characterId, name: charName, thumbnailHash: thumbnailHash, type: "Character" })
+					}
+					else {
+						upsertCharacterMetadata({ id: characterId, name: charName, thumbnail: dataUrl, type: "Character" })
+					}
 					updateCharacterListFromAllDe();
+					return true;
 				}).catch((e) => {
 					releaseName();
 					console.error(e);
+					return false;
 				})
 			}
 			else
@@ -6870,18 +6884,21 @@ Current version indicated by LITEVER below.
 					name: charName,
 					data: charData
 				}
-				indexeddb_save(getCharacterStorageKey(characterId), JSON.stringify(dataToSave)).then(() => {
+				return indexeddb_save(getCharacterStorageKey(characterId), JSON.stringify(dataToSave)).then(() => {
 					upsertCharacterMetadata({ id: characterId, name: charName, type: "Character" })
 					updateCharacterListFromAllDe();
+					return true;
 				}).catch((e) => {
 					releaseName();
 					console.error(e);
+					return false;
 				})
 			}
 		}
 		catch (e)
 		{
 			console.error(e)
+			return Promise.resolve(false)
 		}
 	}
 
@@ -6889,7 +6906,7 @@ Current version indicated by LITEVER below.
 	{
 		try
 		{
-			bufferToBase64(data).then(async (b64) => {
+			return bufferToBase64(data).then(async (b64) => {
 				let b64Url = `data:${dataType};base64,${b64}`
 				let rawName = !!fileName ? fileName : "No document name";
 				let resolved = resolveCharacterNameAndId(rawName, "No document name");
@@ -6902,18 +6919,21 @@ Current version indicated by LITEVER below.
 					data: b64Url,
 					dataType: dataType
 				}
-				indexeddb_save(getCharacterStorageKey(characterId), JSON.stringify(dataToSave)).then(() => {
+				return indexeddb_save(getCharacterStorageKey(characterId), JSON.stringify(dataToSave)).then(() => {
 					upsertCharacterMetadata({ id: characterId, name: charName, type: "Document" })
 					updateCharacterListFromAllDe();
+					return true;
 				}).catch((e) => {
 					releaseName();
 					console.error(e);
+					return false;
 				})
 			})
 		}
 		catch (e)
 		{
 			console.error(e)
+			return Promise.resolve(false)
 		}
 	}
 
@@ -6929,12 +6949,14 @@ Current version indicated by LITEVER below.
 			data: data,
 			originalData: originalData
 		}
-		indexeddb_save(getCharacterStorageKey(characterId), JSON.stringify(dataToSave)).then(() => {
+		return indexeddb_save(getCharacterStorageKey(characterId), JSON.stringify(dataToSave)).then(() => {
 			upsertCharacterMetadata({ id: characterId, name: charName, type: "World Info" })
 			updateCharacterListFromAllDe();
+			return true;
 		}).catch((e) => {
 			releaseName();
 			console.error(e);
+			return false;
 		})
 	}
 
@@ -6949,12 +6971,13 @@ Current version indicated by LITEVER below.
 			name: charName,
 			data: data
 		}
-		indexeddb_save(getCharacterStorageKey(characterId), JSON.stringify(dataToSave)).then(() => {
+		return indexeddb_save(getCharacterStorageKey(characterId), JSON.stringify(dataToSave)).then(() => {
 			upsertCharacterMetadata({ id: characterId, name: charName, type: "Save" })
 			updateCharacterListFromAllDe();
 		}).catch((e) => {
 			releaseName();
 			console.error(e);
+			throw e;
 		})
 	}
 
@@ -6982,12 +7005,13 @@ Current version indicated by LITEVER below.
 			name: charName,
 			data: data
 		}
-		indexeddb_save(getCharacterStorageKey(characterId), JSON.stringify(dataToSave)).then(() => {
+		return indexeddb_save(getCharacterStorageKey(characterId), JSON.stringify(dataToSave)).then(() => {
 			upsertCharacterMetadata({ id: characterId, name: charName, type: "Scenario" })
 			updateCharacterListFromAllDe();
 		}).catch((e) => {
 			releaseName();
 			console.error(e);
+			throw e;
 		})
 	}
 
@@ -7108,6 +7132,14 @@ Current version indicated by LITEVER below.
 					}
 					var decoded = JSON.parse(b64_decode_unicode(b64buf));
 					console.log(decoded);
+					let savePromise = Promise.resolve(saveCharacterDataToIndexDB(data, decoded, filename))
+					if (!!decoded && typeof decoded === "object") {
+						Object.defineProperty(decoded, "__savePromise", {
+							value: savePromise,
+							enumerable: false,
+							configurable: true,
+						})
+					}
 					return decoded;
 				} catch (e) {
 					console.log("Error decoding b64 in image: " + e);
@@ -7137,7 +7169,14 @@ Current version indicated by LITEVER below.
 				}
 				var decoded = JSON.parse(b64_decode_unicode(b64buf));
 				console.log(decoded);
-				saveCharacterDataToIndexDB(data, decoded, filename)
+				let savePromise = Promise.resolve(saveCharacterDataToIndexDB(data, decoded, filename))
+				if (!!decoded && typeof decoded === "object") {
+					Object.defineProperty(decoded, "__savePromise", {
+						value: savePromise,
+						enumerable: false,
+						configurable: true,
+					})
+				}
 				return decoded;
 			} catch (e) {
 				console.log("Error decoding b64 in image: " + e);
@@ -7209,7 +7248,14 @@ Current version indicated by LITEVER below.
 						try {
 							var decoded = JSON.parse(readtxt);
 							console.log(decoded);
-							saveCharacterDataToIndexDB(data, decoded, filename)
+							let savePromise = Promise.resolve(saveCharacterDataToIndexDB(data, decoded, filename))
+							if (!!decoded && typeof decoded === "object") {
+								Object.defineProperty(decoded, "__savePromise", {
+									value: savePromise,
+									enumerable: false,
+									configurable: true,
+								})
+							}
 							return decoded;
 						} catch (e) {
 							console.log("Error decoding webp txt: " + e);
@@ -28782,7 +28828,7 @@ Current version indicated by LITEVER below.
 	}
 
 	/* split: src/ui/gametext/render.js */
-	function render_gametext(save=true, force_scroll=true)
+	async function render_gametext(save=true, force_scroll=true)
 	{
 		document.getElementById("gametext").contentEditable = (document.getElementById("allowediting").checked && pending_response_id=="");
 		let inEditMode = (document.getElementById("allowediting").checked ? true : false);
@@ -28957,7 +29003,7 @@ Current version indicated by LITEVER below.
 			{
 				document.getElementById("corpo_welcome").classList.add("hidden");
 				let textToRender = concat_gametext(false, "", "", "", true);
-				document.getElementById("corpo_body").innerHTML = render_corpo_ui(textToRender);
+				document.getElementById("corpo_body").innerHTML = await render_corpo_ui(textToRender);
 				corpoedit_resize_input();
 			}
 
@@ -28981,7 +29027,7 @@ Current version indicated by LITEVER below.
 				}
 				else
 				{
-					document.getElementById("chat_msg_body").innerHTML = render_aesthetic_ui(textToRender,false);
+					document.getElementById("chat_msg_body").innerHTML = await render_aesthetic_ui(textToRender,false);
 				}
 			}
 
@@ -29036,7 +29082,7 @@ Current version indicated by LITEVER below.
 			document.getElementById("enhancedchatinterface").classList.add("hidden");
 			document.getElementById("corpointerface").classList.add("hidden");
 			document.getElementById("normalinterface").classList.remove("hidden");
-			document.getElementById("gametext").innerHTML = render_classic_ui(inEditMode);
+			document.getElementById("gametext").innerHTML = await render_classic_ui(inEditMode);
 		}
 
 		if (inEditMode && isCorpoUiStyle) {
@@ -29265,7 +29311,7 @@ Current version indicated by LITEVER below.
 		}
 	}
 
-	function render_classic_ui(inEditMode) //classic ui is also used for all edit modes
+	async function render_classic_ui(inEditMode) //classic ui is also used for all edit modes
 	{
 		if (gametext_arr.length == 0 && synchro_pending_stream=="" && pending_response_id=="")
 		{
@@ -29378,7 +29424,7 @@ Current version indicated by LITEVER below.
 							currmsg = namepart + currmsg;
 						}
 
-						let imageToUse = getImageForSource(curr?.source, curr.name), isHuman = false, putRaw = false;
+						let imageToUse = await getImageForSource(curr?.source, curr.name), isHuman = false, putRaw = false;
 						if (curr?.source !== undefined) {
 							switch (curr?.source) {
 								case "human":
@@ -30305,7 +30351,7 @@ Current version indicated by LITEVER below.
 	}
 
 	var corpo_editing_turn = -1;
-	function render_corpo_ui(input)
+	async function render_corpo_ui(input)
 	{
 		var corpobody = document.getElementById("corpo_body");
 		if(!corpobody)
@@ -30390,7 +30436,7 @@ Current version indicated by LITEVER below.
 				newbodystr += `<div style="width:100%">`;
 			}
 			else {
-				let imageToUse = getImageForSource(curr?.source, curr.name);
+				let imageToUse = await getImageForSource(curr?.source, curr.name);
 				if (imageToUse === undefined)
 				{
 					imageToUse = curr.myturn ? "var(--img_humansquare)" : "var(--img_nikosquare)"
@@ -32736,11 +32782,11 @@ Current version indicated by LITEVER below.
 		updateAestheticTextPreview();
 	}
 
-	function hideAestheticUISettingsMenu(confirm) {
+	async function hideAestheticUISettingsMenu(confirm) {
 		if (!confirm) {
 			aestheticInstructUISettings = deepCopyAestheticSettings(tempAestheticInstructUISettings);
 			localsettings.groupchat_data = tempAestheticGroupchatData || {};
-			refreshAestheticPreview(false);
+			await refreshAestheticPreview(false);
 		}
 		tempAestheticInstructUISettings = null;
 		tempAestheticGroupchatData = null;
@@ -32756,10 +32802,10 @@ Current version indicated by LITEVER below.
 		return copy;
 	}
 
-	function refreshAestheticPreview(updateFromUI = true) {
+	async function refreshAestheticPreview(updateFromUI = true) {
 		if (updateFromUI) { updateDataFromUI(); }
 		updateUIFromData();
-		updateAestheticTextPreview();
+		await updateAestheticTextPreview();
 		character_creator_updateimg();
 	}
 
@@ -32889,7 +32935,7 @@ Current version indicated by LITEVER below.
 		}
 	}
 
-	function updateAestheticTextPreview() {
+	async function updateAestheticTextPreview() {
 		let preview = `The shadows dance across the walls under the flickering candlelight of the quiet tavern.\n\nIt is well past dinnertime, and a cool breeze fills the room, which is nearly silent except for the hushed conversations from the few remaining patrons.\n{{[OUTPUT]}}\n*A small Kobold wearing a tattered brown cloak scurries up to you*\n\n"Excuse me, adventurer, I am Kobo the Kobold," he coughs softly and continues, "could you spare me a little coin? I haven't eaten for so long..." *kobo looks downcast with pleading eyes*\n{{[INPUT]}}\n*retrieves a small copper coin from a leather pouch, and places it on the table*\n\n"Hmm, that depends. Do you know to calculate the factorial of a number?", you chuckle.\n{{[OUTPUT]}}\nThe pathetic Kobold looks taken aback by your strange request, but then grudgingly agrees. *sighs heavily* "I guess..." *takes a few steps backwards, and starts scratching into the grimy floor with a stick*\n\n"Kobo just needs some food..." The kobold takes a deep breath and starts writing.\n\n\`\`\`\ndef factorial(n):\n  if n == 0:\n    return 1\n  else:\n    return n * factorial(n-1)\n\`\`\`\n*Kobo looks at you again* "Is that... acceptable?"\n{{[INPUT]}}\n*patting the sad kobold on his head, as he gratefully accepts the coin*\n\n"Aww there you go! Try not to spend it all it one place."\n\nYou watch as Kobo scampers off into the distance.`;
 		if(localsettings.opmode==3)
 		{
@@ -32901,7 +32947,7 @@ Current version indicated by LITEVER below.
 			preview = replaceAll(preview,'{{[OUTPUT]}}', "");
 			preview = replaceAll(preview,'{{[INPUT]}}', "");
 		}
-		document.getElementById('aesthetic_text_preview').innerHTML = render_aesthetic_ui(preview,true);
+		document.getElementById('aesthetic_text_preview').innerHTML = await render_aesthetic_ui(preview,true);
 	}
 	
 	/* split: src/ui/aesthetic/render.js */
@@ -32986,13 +33032,14 @@ Current version indicated by LITEVER below.
 									body: JSON.stringify({ filename: remoteKey })
 								})
 									.then(resp => resp.json())
-									.then(saveData => {
-										let handler = () => {
-											let managerData = !!isEncrypted ? decrypt(window.lastUsedSavePassword, saveData) : saveData;
+									.then(async saveData => {
+										let handler = async () => {
+											let managerData = !!isEncrypted ? await decrypt(window.lastUsedSavePassword, saveData) : saveData;
 											managerData = JSON.parse(managerData)
-											let { type, thumbnail } = managerData
+											let { type, thumbnail, thumbnailHash } = managerData
 											delete managerData["type"]
 											delete managerData["thumbnail"]
+											delete managerData["thumbnailHash"]
 											let remoteId = managerData?.id || characterId || getNextAutoincrementName(meta?.name)
 											managerData.id = remoteId
 											managerData.name = normalizeCharacterStorageName(managerData?.name || meta?.name || charName, charName)
@@ -33001,7 +33048,9 @@ Current version indicated by LITEVER below.
 												name: managerData.name,
 												type: meta?.type || type || "Character",
 												thumbnail: meta?.thumbnail || thumbnail,
+												thumbnailHash: meta?.thumbnailHash || thumbnailHash,
 												favorite: !!meta?.favorite,
+												hasTriedFallbackThumbnailGen: false
 											})
 											return indexeddb_save(getCharacterStorageKey(remoteId), JSON.stringify(managerData))
 										}
@@ -33049,29 +33098,56 @@ Current version indicated by LITEVER below.
 		});
 	}
 
-	function getImageUrlFromCharacter(characterNameOrId)
+	let charThumbnailLinks = {}
+
+	async function getImageUrlFromCharacter(characterNameOrId)
 	{
 		let charData = findCharacterMetaById(characterNameOrId) || findCharacterMetaByName(characterNameOrId)
-		if (charData !== undefined && charData?.thumbnail !== undefined)
+		let styleIdKey = `${charData?.id || charData?.name || ""}`.replaceAll(/[^\w]/g, "_")
+		let id = `style_image_${styleIdKey}`;
+		let varName = `--img_character_${styleIdKey}`
+
+		// Skip all look ups if part of the same page render
+		if (!!charThumbnailLinks[characterNameOrId]) {
+			return `var(${charThumbnailLinks[characterNameOrId]})`
+		}
+
+		let thumbnailData = charData?.thumbnail
+		if ((thumbnailData === undefined || thumbnailData === null || `${thumbnailData}`.trim() === "") && !!charData?.thumbnailHash && typeof window?.getCachedThumbnailForMeta === "function") {
+			thumbnailData = window.getCachedThumbnailForMeta(charData)
+			if ((thumbnailData === undefined || thumbnailData === null || `${thumbnailData}`.trim() === "") && typeof window?.loadThumbnailForMeta === "function") {
+				try {
+					let loadedThumbnail = await window.loadThumbnailForMeta(charData)
+					if (loadedThumbnail === undefined || loadedThumbnail === null || `${loadedThumbnail}`.trim() === "") {
+						return undefined
+					}
+					thumbnailData = loadedThumbnail
+				}
+				catch (e) {
+					// best-effort hydration for hash-backed thumbnails
+				}
+			}
+		}
+		if (charData !== undefined && thumbnailData !== undefined && `${thumbnailData}`.trim() !== "")
 		{
-			let styleIdKey = `${charData?.id || charData?.name || ""}`.replaceAll(/[^\w]/g, "_")
-			let id = `style_image_${styleIdKey}`;
-			let varName = `--img_character_${styleIdKey}`
-			if (!document.getElementById(id))
+			let styleElem = document.getElementById(id)
+			if (!styleElem)
 			{
-				let styleElem = document.createElement("style");
+				styleElem = document.createElement("style");
 				styleElem.id = id
-				styleElem.innerHTML = `:root{
-					${varName}:url(${charData?.thumbnail})
-				}`
 				document.body.appendChild(styleElem)
 			}
+			styleElem.innerHTML = `:root{
+				${varName}:url(${thumbnailData})
+			}`
+			// Add to cache (buffers against the whole page render)
+			charThumbnailLinks[characterNameOrId] = varName
 			return `var(${varName})`
 		}
 		return undefined
 	}
 
-	function getImageForSource(source, name)
+	async function getImageForSource(source, name)
 	{
 		if (name === "User")
 		{
@@ -33084,7 +33160,7 @@ Current version indicated by LITEVER below.
 		if (name === undefined) {
 			return undefined;
 		}
-		let imageFromIndexDB = getImageUrlFromCharacter(name)
+		let imageFromIndexDB = await getImageUrlFromCharacter(name)
 		if (imageFromIndexDB !== undefined)
 		{
 			return imageFromIndexDB;
@@ -33105,9 +33181,9 @@ Current version indicated by LITEVER below.
 		return undefined
 	}
 
-	function render_aesthetic_ui(input, isPreview) //class suffix string used to prevent defined styles from leaking into global scope
+	async function render_aesthetic_ui(input, isPreview) //class suffix string used to prevent defined styles from leaking into global scope
 	{
-		const avatarImage = function(for_ai, source = undefined, name = undefined) { //todo: this is still bad code, but will keep it for now
+		const avatarImage = async function(for_ai, source = undefined, name = undefined) { //todo: this is still bad code, but will keep it for now
 			if(as.border_style == 'None')
 			{
 				return ''; //for no portrait
@@ -33116,7 +33192,7 @@ Current version indicated by LITEVER below.
 			let radius = (as.border_style == 'Circle' ? '1000rem' : (as.border_style == 'Rounded' ? '1.6rem' : '0.1rem'));
 			let width, height;
 			let imgclassname = "";
-			let imageToUse = getImageForSource(source, name);
+			let imageToUse = await getImageForSource(source, name);
 			if (imageToUse === undefined && ((for_ai && !as.AI_portrait) || (!for_ai && !as.you_portrait)))
 			{
 				return "";
@@ -33370,12 +33446,12 @@ Current version indicated by LITEVER below.
 			newbodystr += `<div style='display:flex; align-items:stretch; flex-direction: row;'>`;
 			if(curr.myturn)
 			{
-				newbodystr += `${(showavatar? avatarImage(false, curr?.source, curr?.name):"")}
+				newbodystr += `${(showavatar? await avatarImage(false, curr?.source, curr?.name):"")}
 				<div class='aui_myturn_block ${turnParticipantClass}'`;
 			}
 			else
 			{
-				newbodystr += `${(showavatar? avatarImage(true, curr?.source, curr?.name):"")}
+				newbodystr += `${(showavatar? await avatarImage(true, curr?.source, curr?.name):"")}
 				<div class='aui_aiturn_block ${turnParticipantClass}'`;
 			}
 			newbodystr += ` style='flex: 1; display:flex; padding: ${as.padding()}; margin: ${as.margin()}; min-height:${as.background_minHeight}px;`
@@ -37858,5 +37934,7 @@ Current version indicated by LITEVER below.
 <script src="static/js/webContainerUtils.js"></script>
 <script src="static/js/hearthfireContext.js"></script>
 <script src="static/js/postSubmitHandler.js"></script>
+<script src="static/js/embedWindowUtils.js"></script>
+<script src="static/js/imagePreview.js"></script>
 <!-- EsoLite modifications end -->
 </html>

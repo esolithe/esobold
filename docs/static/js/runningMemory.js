@@ -61,7 +61,7 @@ restart_new_game = (save = true, keep_memory = false) => {
     lastContextLength = concat_gametext(true, "").length
 }
 
-load_selected_file = (file) => {
-    previousLoadSelectedFile(file)
+load_selected_file = (selectedFile, to_groupchat=false, load_confirmed=false) => {
+    previousLoadSelectedFile(selectedFile, to_groupchat, load_confirmed)
     lastContextLength = concat_gametext(true, "").length
 }

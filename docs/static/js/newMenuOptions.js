@@ -59,8 +59,8 @@ window.updateLumaraListenerStatusIndicator = () => {
 }
 
 let corpoHide_render_gametext = render_gametext;
-render_gametext = (...args) => {
-    corpoHide_render_gametext(...args)
+render_gametext = async (...args) => {
+    await corpoHide_render_gametext(...args)
     if (!!localsettings?.corpoHideLeftPanel)
     {
         if (!!window?.eso?.forceCompleteHideOfCorpoLeftPanel) {
@@ -389,7 +389,6 @@ confirm_settings = () => {
     }
     catch (e)
     {
-        console.log(e)
         handleError(e)
     }
 }
@@ -949,7 +948,7 @@ restart_new_game = (save = true, keep_memory = false) => {
     localsettings.lastMessageProcessedFromLumara = 0
 }
 
-load_selected_file = (file) => {
-    previousLoadSelectedFileLumara(file)
+load_selected_file = (selectedFile, to_groupchat=false, load_confirmed=false) => {
+    previousLoadSelectedFileLumara(selectedFile, to_groupchat, load_confirmed)
     localsettings.lastMessageProcessedFromLumara = 0
 }

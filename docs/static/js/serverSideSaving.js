@@ -65,11 +65,17 @@ hideAllServerSavingPopups = () => {
     hideServerSavingPopup()
 }
 
-handleError = (e) => {
-    console.error(e)
+handleError = (e, msg = undefined) => {
+    if (!!msg) {
+        console.error(msg, e)
+    }
+    else {
+        console.error(e)
+    }
     hideAllServerSavingPopups()
     waitingToast.hide()
-    msgbox(!!e?.message ? e.message : (!!e?.error ? e.error : e))
+    let msgboxContent = !!msg ? msg : !!e?.message ? e.message : (!!e?.error ? e.error : e)
+    msgbox(msgboxContent)
 }
 
 getServerSaves = async (filter = {}) => {
@@ -128,7 +134,7 @@ reloadSaveMetadata = async () => {
             if (!!types) {
                 serverSavesType.innerHTML = ""
                 for (typeName in types) {
-                    if (typeName !== "Manager") {
+                    if (typeName !== "Manager" && typeName !== "ThumbnailBlock") {
                         let newOption = new Option(typeName, typeName)
                         serverSavesType.appendChild(newOption)
                     }
@@ -146,14 +152,20 @@ loadServerSave = async (saveName, isEncrypted) => {
         body: JSON.stringify({ filename: saveName })
     })
         .then(resp => resp.json())
-        .then(saveData => {
+        .then(async saveData => {
             if (isEncrypted) {
-                inputBox("Please input save password:", "Save Password Required", lastUsedSavePassword, "(Input Save Password)", () => {
+                inputBox("Please input save password:", "Save Password Required", lastUsedSavePassword, "(Input Save Password)", async () => {
                     let userinput = getInputBoxValue();
                     userinput = userinput.trim();
                     if (userinput != null && userinput != "") {
                         lastUsedSavePassword = userinput
-                        loadServerFile(saveName, decrypt(lastUsedSavePassword, saveData))
+                        try {
+                            let decryptedSaveData = await decrypt(lastUsedSavePassword, saveData)
+                            loadServerFile(saveName, decryptedSaveData)
+                        }
+                        catch (e) {
+                            handleError(e)
+                        }
                     }
                 }, false, false, true);
             }
@@ -363,7 +375,7 @@ submitSaveToDB.onclick = async () => {
         let isEncrypted = false
         if (serverSavesPassword.value.trim() !== "") {
             lastUsedSavePassword = serverSavesPassword.value.trim()
-            lastFileData = encrypt(lastUsedSavePassword, lastFileData)
+            lastFileData = await encrypt(lastUsedSavePassword, lastFileData)
             isEncrypted = true
         }
 
@@ -379,18 +391,30 @@ submitSaveToDB.onclick = async () => {
         lastFileData = ""
         lastThumbnailData = null
         let remoteEndpoint = await getRemoteDataEndpoint();
-        fetch(`${remoteEndpoint}/api/data/put`, {
-            method: "POST",
-            body: JSON.stringify(bodyData),
-            headers: getAuthHeaders()
-        })
-            .then(resp => resp.json())
-            .then(message => {
-                handleResponse(message)
-            })
-            .catch(e => {
-                handleError(e)
-            })
+        try {
+            let deleteMessage = await fetch(`${remoteEndpoint}/api/data/delete`, {
+                method: "POST",
+                body: JSON.stringify({ filename: bodyData.filename }),
+                headers: getAuthHeaders()
+            }).then(resp => resp.json())
+
+            if (!!deleteMessage?.success === false) {
+                let deleteErrorText = `${deleteMessage?.error || ""}`.toLowerCase()
+                if (!(deleteErrorText.includes("does not exists") || deleteErrorText.includes("does not exist"))) {
+                    throw new Error(deleteMessage?.error || `Could not delete ${bodyData.filename} before upload`)
+                }
+            }
+
+            let putMessage = await fetch(`${remoteEndpoint}/api/data/put`, {
+                method: "POST",
+                body: JSON.stringify(bodyData),
+                headers: getAuthHeaders()
+            }).then(resp => resp.json())
+            handleResponse(putMessage)
+        }
+        catch (e) {
+            handleError(e)
+        }
     }
 }
 
@@ -421,15 +445,15 @@ loadServerFile = async (fileName, b64Data) => {
         }
     }
     catch (e) {
-        handleError("Unable to load save data - either file is broken or password entered wrongly")
+        handleError(e, "Unable to load save data - either file is broken or password entered wrongly")
     }
 }
 
 let originalLoadSelectedFile = load_selected_file
 
-load_selected_file = (file) => {
+load_selected_file = (selectedFile, to_groupchat=false, load_confirmed=false) => {
     loadingNewGame = true
-    originalLoadSelectedFile(file)
+    originalLoadSelectedFile(selectedFile, to_groupchat, load_confirmed)
 }
 
 // Append button with the third party mod button as that's the one place editing the menu
@@ -478,7 +502,7 @@ display_scenarios = () => {
             }*/
             getServerSaves().then(saves => {
                 for (save in saves) {
-                    if (!!saves[save].name && saves[save]?.typeName !== "Manager") {
+                    if (!!saves[save].name && saves[save]?.typeName !== "Manager" && saves[save]?.typeName !== "ThumbnailBlock") {
                         let name = saves[save].name, isPublic = saves[save].isPublic, isEncrypted = saves[save].isEncrypted
                         let displayText = `${name} ${!!isPublic ? "(Public)" : "(Private)"} ${!!isEncrypted ? "🔒" : ""}`
                         let typeName = saves[save].typeName
