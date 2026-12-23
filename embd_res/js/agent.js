@@ -867,9 +867,9 @@ let hideAgentModeCotForAestheticMode = (container = document) => {
 
 let originalRenderAestheticUI = render_aesthetic_ui
 
-render_aesthetic_ui = (input, isPreview) => {
+render_aesthetic_ui = async (input, isPreview) => {
     let aestheticHTML = document.createElement("div")
-    aestheticHTML.innerHTML = originalRenderAestheticUI(input, isPreview)
+    aestheticHTML.innerHTML = await originalRenderAestheticUI(input, isPreview)
     if (isAgentModeEnabledAndSetCorrectly() && !!localsettings?.agentHideCOT) {
         hideAgentModeCotForAestheticMode(aestheticHTML)
     }
@@ -2049,6 +2049,13 @@ let runAgentCycle = async (agentRunState = {}) => {
                 planningPrompt += ` You must respond as ${localsettings.chatopponent.split("||$||").join(" or ")}.`
             }
 
+            /**
+             * @type {[]}
+             */
+            let firstOAIBuildMessages;
+            
+            let firstOAIBuildContext;
+
             if (!agentRunState?.planToUse && !shouldSkipPlanningStep) {
                 // Planning step: use plan_actions as the only tool
                 let planningTools = commandsToOAITools(getReasoningCommand(agentRunState, manualOverridesForEnabledCommands, isUsingWhitelist))
@@ -2066,6 +2073,8 @@ let runAgentCycle = async (agentRunState = {}) => {
                     planningPrompt
                 )
                 let planningBuild = buildOAIBaseMessages(agentRunState, planningContext, oaiPersistedMessages, [{ role: "user", content: planningPrompt }])
+                firstOAIBuildMessages = planningBuild.messages
+                firstOAIBuildContext = planningBuild.oaiContext
                 await updateAgentContextUsage(planningBuild.oaiContext, textDBResults)
                 let planningMessages = planningBuild.messages
 
@@ -2179,9 +2188,20 @@ let runAgentCycle = async (agentRunState = {}) => {
                     contextCommands,
                     promptOverview
                 )
-                let oaiBuild = buildOAIBaseMessages(agentRunState, executionContext, oaiPersistedMessages, promptOverview ? [{ role: "user", content: `Objective for this action: ${promptOverview}` }] : [])
-                await updateAgentContextUsage(oaiBuild.oaiContext, textDBResults)
-                let oaiMessages = oaiBuild.messages
+                let oaiMessages;
+                if (firstOAIBuildMessages === undefined) {
+                    let oaiBuild = buildOAIBaseMessages(agentRunState, executionContext, oaiPersistedMessages, promptOverview ? [{ role: "user", content: `Objective for this action: ${promptOverview}` }] : [])
+                    firstOAIBuildMessages = oaiBuild.messages
+                    firstOAIBuildContext = oaiBuild.oaiContext
+                    oaiMessages = oaiBuild.messages;
+                }
+                else {
+                    if (promptOverview) {
+                        oaiPersistedMessages.push({ role: "user", content: `Objective for this action: ${promptOverview}` })
+                    }
+                    oaiMessages = firstOAIBuildMessages.concat(...oaiPersistedMessages)
+                }
+                await updateAgentContextUsage(firstOAIBuildContext, textDBResults)
 
                 clearAgentStreamingDisplay()
                 let streamAccum = ""
@@ -2698,10 +2718,10 @@ window.interactByDuration = (elem, durationCallback) => {
   elem.addEventListener('mousedown', () => {
     startTime = new Date()
   })
-  elem.addEventListener('mouseup', () => {
+  elem.addEventListener('mouseup', (ev) => {
     let endTime = new Date(),
       duration = endTime - startTime
-    durationCallback(duration)
+    durationCallback(duration, ev?.target)
   })
 }
 
@@ -4131,8 +4151,8 @@ let renderSuggestions = () => {
 
 let originalRenderGametext = render_gametext;
 
-render_gametext = (save = true, forceScroll) => {
-    originalRenderGametext(save, forceScroll)
+render_gametext = async (save = true, forceScroll) => {
+    await originalRenderGametext(save, forceScroll)
     if (isAgentModeEnabledAndSetCorrectly()) {
         renderSuggestions()
     }
