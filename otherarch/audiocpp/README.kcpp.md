@@ -5,76 +5,21 @@ This directory vendors a deliberately small source slice from
 Audio.cpp and must not import Audio.cpp's GGML, CLI/server, model manager,
 converters, tests, or unrelated model implementations.
 
-## Sync boundary
+## Manual updates
 
-Run the repository script against an Audio.cpp checkout or source snapshot:
-
-```powershell
-./tools/sync-audiocpp.ps1 -SourceRoot C:\path\to\audio.cpp -Component supertonic
-./tools/sync-audiocpp.ps1 -SourceRoot C:\path\to\audio.cpp -Component yue2
-./tools/sync-audiocpp.ps1 -SourceRoot C:\path\to\audio.cpp -Component sheetsage2
-./tools/sync-audiocpp.ps1 -SourceRoot C:\path\to\audio.cpp -Component qwen3_asr
-./tools/sync-audiocpp.ps1 -SourceRoot C:\path\to\audio.cpp -Component audio8_asr
-./tools/sync-audiocpp.ps1 -SourceRoot C:\path\to\audio.cpp -Component sense_asr
-./tools/sync-audiocpp.ps1 -SourceRoot C:\path\to\audio.cpp -Component mms_forced_aligner
-./tools/sync-audiocpp.ps1 -SourceRoot C:\path\to\audio.cpp -Component fish_audio
-./tools/sync-audiocpp.ps1 -SourceRoot C:\path\to\audio.cpp -Component maya1
-./tools/sync-audiocpp.ps1 -SourceRoot C:\path\to\audio.cpp -Component chatterbox
-./tools/sync-audiocpp.ps1 -SourceRoot C:\path\to\audio.cpp -Component chatterbox_turbo
-./tools/sync-audiocpp.ps1 -SourceRoot C:\path\to\audio.cpp -Component kitten_tts2
-./tools/sync-audiocpp.ps1 -SourceRoot C:\path\to\audio.cpp -Component soprano_tts
-./tools/sync-audiocpp.ps1 -SourceRoot C:\path\to\audio.cpp -Component cosyvoice3
-./tools/sync-audiocpp.ps1 -SourceRoot C:\path\to\audio.cpp -Component voxcpm2
-./tools/sync-audiocpp.ps1 -SourceRoot C:\path\to\audio.cpp -Component voxcpm1
-./tools/sync-audiocpp.ps1 -SourceRoot C:\path\to\audio.cpp -Component omnivoice
-./tools/sync-audiocpp.ps1 -SourceRoot C:\path\to\audio.cpp -Component breeze_tts
-./tools/sync-audiocpp.ps1 -SourceRoot C:\path\to\audio.cpp -Component ming3_tts
-./tools/sync-audiocpp.ps1 -SourceRoot C:\path\to\audio.cpp -Component neutts
-./tools/sync-audiocpp.ps1 -SourceRoot C:\path\to\audio.cpp -Component qwen3_tts
-./tools/sync-audiocpp.ps1 -SourceRoot C:\path\to\audio.cpp -Component yue2 -ModelSourcesOnly
-```
-
-Sync `ace_music` separately from an Audio.cpp Git checkout with history.
-The script exports revision `453520877bd85f59703336fb9ca33ce11ecc8291`
-and applies `patches/ace_music.patch` in a temporary directory. It leaves the
-source checkout untouched. Use `-GitExecutable` if Git is outside PATH.
-
-```powershell
-./tools/sync-audiocpp.ps1 -SourceRoot C:\path\to\audio.cpp -Component ace_music -ModelSourcesOnly
-```
-
-Sync `tiny_voca` separately from Audio.cpp commit
-`f79c88068a37319eaee105108a1941e471dea8a7` in a separate checkout.
-This revision includes the optimized waveform head and standalone Dizione
-phonemizer. Later revisions depend on a newer shared Unicode framework.
-The `all` selection skips this separately pinned model.
-
-```powershell
-./tools/sync-audiocpp.ps1 -SourceRoot C:\path\to\audio-f79c8806 -Component tiny_voca -ModelSourcesOnly
-```
-
-The script is intentionally additive: it overwrites files in its explicit
-manifest but does not delete anything. This makes an upstream refresh safe to
-review in Git and prevents a malformed source path from deleting local adapter
-or patch files. It also regenerates the small built-in model-spec catalog used
-by the selected models; model specs are metadata, not weights.
-
-`-ModelSourcesOnly` skips the full shared-foundation refresh and copies only
-the requested model plus the explicit dependency closure in that component's
-manifest. Some of those dependencies are shared framework files and may carry
-KoboldCpp compatibility patches, so always review and reapply the patches
-listed below after a component refresh.
-
-The `upstream` subtree retains Audio.cpp's Apache-2.0 license. KoboldCpp-owned
-adapters and compatibility code live outside that subtree. The imported local
-snapshot reports `AUDIOCPP_VERSION=dev` and contains no `.git` metadata, so an
-exact upstream commit cannot be recorded until a real checkout is supplied.
+Use [MANUAL_SYNC.txt](MANUAL_SYNC.txt) for upstream revisions, shared
+dependencies, compatibility changes and verification steps. [FILES.txt](FILES.txt)
+groups the vendored files by family and shared component. Update both records
+when changing the import. The five tables in `upstream/generated/` are
+checked in and maintained by hand.
 
 ## Selected scope
 
 - `supertonic`: offline generation through `otherarch/tts_adapter.cpp`, with
   GGUF and safetensors-package discovery, all ten built-in voices, language,
   seed, and the existing WAV/MP3 output path.
+- `ace_step` provides Audio.cpp ACE-Step 1.5 from one GGUF. The original
+  `acestep` family still handles the separate LM, embedding, DiT and VAE files.
 - `ace_music` supports ACE Music V1 Flash offline generation with captions,
   optional lyrics, an optional ABC planning stage, and 48 kHz stereo audio.
   One self-contained GGUF supplies all components. Reference audio, streaming
@@ -151,6 +96,28 @@ normal TTS model path. `custom_speaker_voice` accepts `M1` through `M5` and `F1`
 through `F5`; speaker seeds 1 through 10 map to the same presets when no custom
 voice is supplied.
 
+For Audio.cpp ACE-Step 1.5, pass one [standalone ACE-Step GGUF](https://huggingface.co/audio-cpp/audio.cpp-gguf/tree/main/ACE-Step1.5-GGUF)
+to `--musicllm`. Leave the other three music paths empty. Keep the model's
+original filename so the loader can select the matching Turbo, Base or XL
+variant. Detection uses `audiocpp.model_spec.family=ace_step`. The version
+endpoint reports `ace_step`. MusicUI selects the matching controls automatically.
+
+```sh
+koboldcpp --musicllm ace-step-1.5-turbo-q8_0.gguf --musiclowvram
+```
+
+POST a caption, optional lyrics and duration to `/api/extra/music/generate`
+for direct diffusion. For example, send
+`{"caption":"Jazz trio and brushed drums","duration":30,"seed":42}`.
+To plan first, send the same object to `/api/extra/music/prepare`. Add
+`"gen_codes":true` for 5 Hz audio codes. The returned JSON can be passed
+directly to generation. Audio codes use the same comma-separated format
+as the original integration. Clear them before planning fresh codes.
+The LM sampling controls apply to code generation. Metadata uses constrained
+decoding. Supply base64 audio as `music_reference_audio_data` for a cover.
+Only text-to-music and covers are exposed through the adapter. Low VRAM
+loads phases on demand and releases their runtimes between stages.
+
 Pass an [ACE Music V1 Flash GGUF](https://huggingface.co/audio-cpp/ACE-Music-V1-Flash-GGUF)
 as `--musicllm` alone. The model is identified by its embedded family,
 `ace_music`. See the [model license](https://huggingface.co/ACE-Music/ACE-Music-V1-Flash/blob/main/LICENSE)
@@ -166,7 +133,10 @@ Leave lyrics empty for instrumental music.
 To reuse a plan, send the same request to `/api/extra/music/prepare` and
 pass the returned JSON to `/api/extra/music/generate`. Its `ace_music_plan`
 contains the formatted text conditions and 25 Hz semantic codes. Replan
-after changing the caption, lyrics, language, duration or loop depth. You
+after changing the caption, lyrics, ABC, language, duration or loop depth.
+Supply plain ABC in `abc` or set `generate_score=true` to compose a score
+when blank. Prepare returns the score as `abc`. Remove `ace_music_plan` before
+rendering an edited score, since a saved plan skips semantic generation. You
 can change `num_inference_steps` (default 15), `sampler_mode` (`ab3` or
 `euler`), `stereo` and `use_mp3` without replanning. `--musiclowvram` runs
 the text encoders on CPU and caps decoder tiles at 64 frames. The language
@@ -306,7 +276,7 @@ music-to-ABC transcription instead of Whisper speech-to-text. Both
 `/api/extra/transcribe` and `/v1/audio/transcriptions` return the generated ABC
 in their normal `text` field. The convenience `/api/extra/music/transcribe`
 alias returns the same score as both `text` and `abc`. That ABC can be passed unchanged to
-`/api/extra/music/prepare` for YuE2; `cot=full` retains SheetSage's melody and
+`/api/extra/music/prepare` for ACE Music or YuE2. For YuE2, `cot=full` retains SheetSage's melody and
 harmonic conditioning, while `cot=melody` requests the melody-only path.
 SheetSage2 decodes input at 24 kHz and defaults to 1024-row attention tiling to
 avoid the model's multi-gigabyte untiled attention allocation. This compatibility
@@ -366,7 +336,5 @@ and CUDA operation uses the GGML flow implementation.
 
 KoboldCpp owns GGML. Audio.cpp's bundled GGML is never synchronized.
 
-Local changes are marked `// kcpp:` and are summarized in `patches/README.md`.
-The integration disables YAML configuration in favor of JSON model packages.
-YuE2's unofficial operations are expressed with standard GGML graph operations;
-no Audio.cpp GGML patch is carried in KoboldCpp.
+See [MANUAL_SYNC.txt](MANUAL_SYNC.txt) for the full compatibility checklist.
+Generic package configuration uses JSON. Selected components also use libyaml.

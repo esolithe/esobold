@@ -146,7 +146,7 @@ dry_seq_break_max = 128
 extra_images_max = 4 # for kontext/qwen img
 
 # global vars
-KcppVersion = "1.127"
+KcppVersion = "1.127.1"
 showdebug = True
 kcpp_instance = None #global running instance
 global_memory = {"tunnel_url": "", "restart_target":"", "input_to_exit":False, "load_complete":False, "restart_model": "", "currentConfig": None, "currentBaseConfig": None, "modelOverride": None, "currentModel": None, "last_active_timestamp":datetime.now(), "triggered_sleeping":False, "current_model":"initial_model", "base_config":"", "swapReqType": None, "loadedReqTypes": [], "autoswapmode": False, "autoswapSettings": {}, "fs": {"files": {}, "current_size_bytes": 0, "max_size_bytes": 0, "source_dir": "", "mode": "memory", "initialized": False}, "restart_override_base_config": "", "current_model_override": "", "OpenLumara": False}
@@ -309,8 +309,9 @@ address_header_formats = [
     {
         "required": ["<|start|>assistant", " to=", "<|message|>", "<|eom|>"],
         "pattern": r'(?s)(?:^|<\|start\|>assistant)\s*to=[^\s<]+<\|message\|>',
-        "tail_start_pattern": r'(?:^|<\|start\|>assistant)\s*to=[^\s<]*$',
-        "tail_message_pattern": r'(?:^|<\|start\|>assistant)\s*to=[^\s<]*',
+        # Keep Muse's full reasoning terminator together while buffering a partial recipient.
+        "tail_start_pattern": r'(?:^|(?:<\|eom\|>)?<\|start\|>assistant)\s*to=[^\s<]*$',
+        "tail_message_pattern": r'(?:^|(?:<\|eom\|>)?<\|start\|>assistant)\s*to=[^\s<]*',
         "tail_message_tag": "<|message|>",
     },
     {
@@ -16040,7 +16041,7 @@ def show_gui():
     wavtokenizer_var.trace_add("write", gui_changed_modelfile)
     makefileentry(audio_tab, "TTS Voices Dir:", "Select directory containing voices for voice cloning", tts_dir_var, 20, width=280, singlerow=True, dialog_type=2, tooltiptxt="Select directory containing voices for voice cloning")
 
-    makefileentry(audio_tab, "MusicLLM:", "Select music LLM model (ACE-Step LM, YuE2 main GGUF or ACE Music V1 Flash GGUF)", musicllm_var, 30, width=280, singlerow=True, dialog_type=0, tooltiptxt="Select an ACE-Step LM, YuE2 main GGUF or ACE Music V1 Flash GGUF model")
+    makefileentry(audio_tab, "MusicLLM:", "Select music LLM model (ACE-Step LM, standalone Audio.cpp ACE-Step 1.5 GGUF, YuE2 main GGUF or ACE Music V1 Flash GGUF)", musicllm_var, 30, width=280, singlerow=True, dialog_type=0, tooltiptxt="Select an ACE-Step LM, standalone Audio.cpp ACE-Step 1.5 GGUF, YuE2 main GGUF or ACE Music V1 Flash GGUF model")
     makefileentry(audio_tab, "MusicEmbeds:", "Select music embedding model (e.g Qwen3-Embedding-0.6B)", musicembeddings_var, 32, width=280, singlerow=True, dialog_type=0, tooltiptxt="Select music embedding model (e.g Qwen3-Embedding-0.6B)")
     makefileentry(audio_tab, "MusicDiffuser:", "Select music diffusion (DiT) model (e.g acestep-v15-turbo)", musicdiffusion_var, 34, width=280, singlerow=True, dialog_type=0, tooltiptxt="Select music diffusion (DiT) model (e.g acestep-v15-turbo)")
     makefileentry(audio_tab, "MusicVAE:", "Select music VAE model (including YuE2 VAE GGUF)", musicvae_var, 36, width=280, singlerow=True, dialog_type=0, tooltiptxt="Select the music VAE; YuE2 requires its VAE GGUF")
@@ -21091,7 +21092,7 @@ if __name__ == '__main__':
     ttsparsergroup.add_argument("--ttsdir", metavar=('[directory]'), help="Select directory containing voices for voice cloning.", default="")
 
     musicparsergroup = parser.add_argument_group('Music Gen Commands')
-    musicparsergroup.add_argument("--musicllm", metavar=('[filename]'), help="Select music LLM model (ACE-Step LM, YuE2 main GGUF or standalone ACE Music V1 Flash GGUF)", default="")
+    musicparsergroup.add_argument("--musicllm", metavar=('[filename]'), help="Select music LLM model (ACE-Step LM, standalone Audio.cpp ACE-Step 1.5 GGUF, YuE2 main GGUF or standalone ACE Music V1 Flash GGUF)", default="")
     musicparsergroup.add_argument("--musicembeddings", metavar=('[filename]'), help="Select music embedding model (e.g Qwen3-Embedding-0.6B)", default="")
     musicparsergroup.add_argument("--musicdiffusion", metavar=('[filename]'), help="Select music diffusion (DiT) model (e.g acestep-v15-turbo)", default="")
     musicparsergroup.add_argument("--musicvae", metavar=('[filename]'), help="Select music VAE model (e.g. yue2-vae-f16.gguf)", default="")
